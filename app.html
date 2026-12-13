@@ -12615,6 +12615,35 @@ function bpStopPsaPolling(){
   .bps-qty{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;}
   .bps-ben-overlay{position:fixed;inset:0;z-index:9100;background:rgba(6,5,20,.7);display:flex;align-items:flex-end;justify-content:center;}
   .bps-ben-box{width:100%;max-width:560px;max-height:70vh;overflow:auto;background:#1E1B3A;color:#fff;border-radius:24px 24px 0 0;padding:20px 22px calc(22px + env(safe-area-inset-bottom,0px));}
+
+  /* ---- Bill Payments: clean light look (no coloured backgrounds) ---- */
+  .bps-overlay,.bps-ben-overlay{background:rgba(0,0,0,.35);}
+  .bps-sheet,.bps-ben-box,.bps-foot{background:#fff;color:#1A1A2E;box-shadow:0 -10px 40px rgba(0,0,0,.18);}
+  .bps-head,.bps-foot{border-color:#ECE9E1;}
+  .bps-hicon,.bps-sel .si{background:#FFF4DD;color:#C26A00;}
+  .bps-sub,.bps-muted,.bps-rowbtn .rs,.bps-sel .st span,.bps-plan .vl,.bps-chip small,.bps-total .tl small{color:#6B6B80;}
+  .bps-plan .vl-tag{color:#6B6B80;}
+  .bps-x{background:#F1EFE9;color:#444;}
+  .bps-label{color:#6B6B80;}
+  .bps-tile,.bps-bet,.bps-plan,.bps-rowbtn,.bps-sel,.bps-input,.bps-chip,.bps-segbtn,.bps-exam{background:#fff;border-color:#E3E0D6;color:#1A1A2E;}
+  .bps-tile,.bps-bet{color:#555;}
+  .bps-tile.on,.bps-tile.on.net,.bps-bet.on,.bps-chip.on,.bps-segbtn.on,.bps-rowbtn.on,.bps-exam.on{background:#fff;border-color:#F59E0B;color:#1A1A2E;}
+  .bps-chip.on{color:#C26A00;}
+  .bps-input input,.bps-input select{color:#1A1A2E;}
+  .bps-input input::placeholder{color:#9A9AAE;}
+  .bps-input .bps-ic,.bps-link,.bps-change{color:#C26A00;}
+  .bps-total,.bps-sum{background:#fff;border:1.5px solid #E3E0D6;}
+  .bps-total .tl{color:#444;}
+  .bps-total .ta,.bps-sum .tot b{color:#C26A00;}
+  .bps-sum div{color:#6B6B80;}
+  .bps-sum div b,.bps-sum .tot{color:#1A1A2E;}
+  .bps-sum .tot{border-color:#E3E0D6;}
+  .bps-ok{color:#168A57;}
+  .bps-err{color:#C0392B;}
+  .bps-alert{background:#FDECEC;border-color:#F1B8B8;color:#8A1F1F;}
+  .bps-plan b{font-size:16px;line-height:1.25;overflow-wrap:anywhere;}
+  .bps-plan .pr{color:#1A1A2E;}
+  .bps-loading,.bps-empty{color:#6B6B80;}
   .bps-ben-item{display:flex;align-items:center;gap:10px;padding:14px 0;border-bottom:1px solid #2D2B52;}
   .bps-ben-item button.pick{flex:1;text-align:left;background:none;border:none;color:#fff;font-size:16px;font-weight:700;cursor:pointer;font-family:inherit;}
   .bps-ben-item button.rm{background:none;border:none;color:#FF7B7B;font-size:20px;cursor:pointer;}
@@ -13012,7 +13041,7 @@ function fmtDataAmount(n, u){
 }
 function billsPlanLabel(p){
   if(!p) return '';
-  if(p.plan_name && p.size && p.plan_name!==p.size && p.validity){ return String(p.plan_name); }
+  if(p.plan_name && p.size && String(p.plan_name).toLowerCase()!==String(p.size).toLowerCase() && p.validity){ return String(p.plan_name); }
   if(p.plantype != null || p.plan_volume != null || p.size != null){
     const size = billsDataSize(p); const validity = billsFirst(p, ['validity','plan_validity','duration']);
     if(size) return validity ? `${size} - ${validity}` : size;
@@ -13117,7 +13146,7 @@ function screenBillData(){
     body += `<div class="bps-label">Data plan</div>
       <div class="bps-chips"><button class="bps-chip ${!filter?'on':''}" data-dtype="">All Plans</button>${types.map(t=>`<button class="bps-chip ${filter===t?'on':''}" data-dtype="${escAttr(t)}">${escapeHtml(t)}</button>`).join('')}</div>
       ${shown.length ? `<div class="bps-plans">${shown.map(p=>`
-        <button class="bps-plan" data-plan="${escAttr(p.id)}"><b>${escapeHtml(p.plan_name && p.plan_name!==p.size ? p.plan_name : (billsDataSize(p) || billsPlanLabel(p)))}</b>
+        <button class="bps-plan" data-plan="${escAttr(p.id)}"><b>${escapeHtml(p.plan_name && String(p.plan_name).toLowerCase()!==String(p.size).toLowerCase() ? p.plan_name : (billsDataSize(p) || billsPlanLabel(p)))}</b>
           ${bpValidityHtml(billsFirst(p,['validity','plan_validity','duration'])||'')}
           <div class="pr">${bpN(bpPrice(p))}</div></button>`).join('')}</div>`
         : '<div class="bps-empty">No plans available for this network right now.</div>'}`;

@@ -11756,7 +11756,7 @@ async function callBills(action, params){
   const timer = setTimeout(()=>ctrl.abort(), 30000);
   let res;
   try{
-    res = await fetch(`${SITE_CONTENT_URL}/functions/v1/bills-proxy`, {
+    res = await fetch(`${SITE_CONTENT_URL}/functions/v1/babspay-proxy`, {
       method: 'POST',
       headers: { 'Content-Type':'application/json', 'Authorization':'Bearer '+token, 'apikey': SITE_CONTENT_ANON_KEY },
       body: JSON.stringify({ action, ...params }),
@@ -12644,6 +12644,26 @@ function bpStopPsaPolling(){
   .bps-plan b{font-size:16px;line-height:1.25;overflow-wrap:anywhere;}
   .bps-plan .pr{color:#1A1A2E;}
   .bps-loading,.bps-empty{color:#6B6B80;}
+  /* ---- Bill Payments in Dark Mode (follows the app's Dark Mode switch) ---- */
+  body.market-mode .bps-overlay,body.market-mode .bps-ben-overlay{background:rgba(0,0,0,.6);}
+  body.market-mode .bps-sheet,body.market-mode .bps-ben-box,body.market-mode .bps-foot{background:#0a0a0a;color:#eee;box-shadow:none;}
+  body.market-mode .bps-head,body.market-mode .bps-foot{border-color:#2a2a2a;}
+  body.market-mode .bps-hicon,body.market-mode .bps-sel .si{background:#2a2112;color:#F59E0B;}
+  body.market-mode .bps-sub,body.market-mode .bps-muted,body.market-mode .bps-rowbtn .rs,body.market-mode .bps-sel .st span,body.market-mode .bps-plan .vl,body.market-mode .bps-chip small,body.market-mode .bps-total .tl small,body.market-mode .bps-label,body.market-mode .bps-loading,body.market-mode .bps-empty,body.market-mode .bps-sum div{color:#9a9a9a;}
+  body.market-mode .bps-x{background:#1a1a1a;color:#ddd;}
+  body.market-mode .bps-tile,body.market-mode .bps-bet,body.market-mode .bps-plan,body.market-mode .bps-rowbtn,body.market-mode .bps-sel,body.market-mode .bps-input,body.market-mode .bps-chip,body.market-mode .bps-segbtn,body.market-mode .bps-exam,body.market-mode .bps-total,body.market-mode .bps-sum{background:#111;border-color:#2a2a2a;color:#eee;}
+  body.market-mode .bps-tile,body.market-mode .bps-bet{color:#bbb;}
+  body.market-mode .bps-tile.on,body.market-mode .bps-tile.on.net,body.market-mode .bps-bet.on,body.market-mode .bps-chip.on,body.market-mode .bps-segbtn.on,body.market-mode .bps-rowbtn.on,body.market-mode .bps-exam.on{background:#111;border-color:#F59E0B;color:#fff;}
+  body.market-mode .bps-chip.on{color:#F59E0B;}
+  body.market-mode .bps-input input,body.market-mode .bps-input select{color:#fff;}
+  body.market-mode .bps-input input::placeholder{color:#777;}
+  body.market-mode .bps-input .bps-ic,body.market-mode .bps-link,body.market-mode .bps-change,body.market-mode .bps-total .ta,body.market-mode .bps-sum .tot b{color:#F59E0B;}
+  body.market-mode .bps-total .tl{color:#ccc;}
+  body.market-mode .bps-sum div b,body.market-mode .bps-sum .tot,body.market-mode .bps-plan .pr{color:#fff;}
+  body.market-mode .bps-sum .tot{border-color:#2a2a2a;}
+  body.market-mode .bps-ok{color:#35D08A;}
+  body.market-mode .bps-err{color:#FF7B7B;}
+  body.market-mode .bps-alert{background:#3a1414;border-color:#7a2a2a;color:#ffd3d3;}
   .bps-ben-item{display:flex;align-items:center;gap:10px;padding:14px 0;border-bottom:1px solid #2D2B52;}
   .bps-ben-item button.pick{flex:1;text-align:left;background:none;border:none;color:#fff;font-size:16px;font-weight:700;cursor:pointer;font-family:inherit;}
   .bps-ben-item button.rm{background:none;border:none;color:#FF7B7B;font-size:20px;cursor:pointer;}

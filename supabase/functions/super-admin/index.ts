@@ -33,7 +33,7 @@
 // individual business sets for itself. There is no business-side markup
 // at all in this app (removed) — this is the ONLY margin the platform
 // earns, applied to BabsPay's raw cost before the charge is made (see
-// computeSalePrice in bills-proxy/index.ts).
+// computeSalePrice in babspay-proxy/index.ts).
 //
 // It's per-service rather than one blanket percentage, because a flat %
 // doesn't make sense everywhere — funding a ₦50,000 betting wallet at 2%
@@ -83,7 +83,7 @@ const corsHeaders = {
 
 const VALID_PLANS = ["free", "pro", "boss"];
 
-// BabsPay: the same BABSPAY_API_KEY secret the bills-proxy function uses (Supabase secrets are shared by every function).
+// BabsPay: the same BABSPAY_API_KEY secret the babspay-proxy function uses (Supabase secrets are shared by every function).
 // This function only READS from BabsPay (wallet balance, price lists) — it never buys anything.
 const BABSPAY_BASE = "https://babspay.com.ng";
 const BABSPAY_KEY = Deno.env.get("BABSPAY_API_KEY") || "";
@@ -328,7 +328,7 @@ Deno.serve(async (req: Request) => {
       if (error) return json({ error: "Could not load platform pricing — has the platform_settings table been created with the new per-service columns? (see file header) " + error.message }, 500);
       const out: Record<string, number> = {};
       for (const f of PRICING_FIELDS) out[f] = Number((data as Record<string, unknown> | null)?.[f] || 0);
-      // A missing/empty utility fee means the agreed default of ₦50 (same as bills-proxy).
+      // A missing/empty utility fee means the agreed default of ₦50 (same as babspay-proxy).
       if ((data as Record<string, unknown> | null)?.utility_flat_fee === undefined || (data as Record<string, unknown> | null)?.utility_flat_fee === null) out.utility_flat_fee = 50;
       return json(out, 200);
     }
@@ -462,7 +462,7 @@ Deno.serve(async (req: Request) => {
 
     // =====================================================================
     // VTU service fees: every service has its own switch (fee ON/OFF), a type
-    // (flat ₦ or percent) and a value. Read live by bills-proxy on every
+    // (flat ₦ or percent) and a value. Read live by babspay-proxy on every
     // plan list and purchase. Needs vtu-fees-setup.sql.
     // =====================================================================
     const VTU_SERVICES = ["airtime", "data", "cable", "electricity", "betting", "identity"];
@@ -1121,7 +1121,7 @@ Deno.serve(async (req: Request) => {
     }
 
     // Platform-wide visibility into what BabsPay is actually charging
-    // right now — pulled live, same endpoints bills-proxy uses for the
+    // right now — pulled live, same endpoints babspay-proxy uses for the
     // per-business "Manage Prices" screen, just surfaced here too so you
     // don't need to open a specific business's account to see current
     // costs. Read-only — this never sets or changes anything, since

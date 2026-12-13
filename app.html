@@ -13012,6 +13012,7 @@ function fmtDataAmount(n, u){
 }
 function billsPlanLabel(p){
   if(!p) return '';
+  if(p.plan_name && p.size && p.plan_name!==p.size && p.validity){ return String(p.plan_name); }
   if(p.plantype != null || p.plan_volume != null || p.size != null){
     const size = billsDataSize(p); const validity = billsFirst(p, ['validity','plan_validity','duration']);
     if(size) return validity ? `${size} - ${validity}` : size;
@@ -13116,7 +13117,7 @@ function screenBillData(){
     body += `<div class="bps-label">Data plan</div>
       <div class="bps-chips"><button class="bps-chip ${!filter?'on':''}" data-dtype="">All Plans</button>${types.map(t=>`<button class="bps-chip ${filter===t?'on':''}" data-dtype="${escAttr(t)}">${escapeHtml(t)}</button>`).join('')}</div>
       ${shown.length ? `<div class="bps-plans">${shown.map(p=>`
-        <button class="bps-plan" data-plan="${escAttr(p.id)}"><b>${escapeHtml(billsDataSize(p) || billsPlanLabel(p))}</b>
+        <button class="bps-plan" data-plan="${escAttr(p.id)}"><b>${escapeHtml(p.plan_name && p.plan_name!==p.size ? p.plan_name : (billsDataSize(p) || billsPlanLabel(p)))}</b>
           ${bpValidityHtml(billsFirst(p,['validity','plan_validity','duration'])||'')}
           <div class="pr">${bpN(bpPrice(p))}</div></button>`).join('')}</div>`
         : '<div class="bps-empty">No plans available for this network right now.</div>'}`;

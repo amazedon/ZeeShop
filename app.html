@@ -13041,7 +13041,7 @@ function fmtDataAmount(n, u){
 }
 function billsPlanLabel(p){
   if(!p) return '';
-  if(p.plan_name && p.size && String(p.plan_name).toLowerCase()!==String(p.size).toLowerCase() && p.validity){ return String(p.plan_name); }
+  if(p.plan_name && p.validity){ const t = bpPlanTitle(p); return /day|week|month|night|year/i.test(t) ? t : `${t} - ${p.validity}`; }
   if(p.plantype != null || p.plan_volume != null || p.size != null){
     const size = billsDataSize(p); const validity = billsFirst(p, ['validity','plan_validity','duration']);
     if(size) return validity ? `${size} - ${validity}` : size;
@@ -13133,6 +13133,11 @@ function bpDataBadge(type){
   const t = String(type||'').toUpperCase(); const c = BP_TYPE_COLORS[t] || { bg:'#33307A', fg:'#A9A6FF' };
   return t ? `<span class="bps-badge" style="background:${c.bg};color:${c.fg}">${escapeHtml(t)}</span>` : '';
 }
+// The plan's own description exactly as the provider words it (sizes, minutes, SMS, validity), with tidy capital letters on units.
+function bpPlanTitle(p){
+  const raw = String((p && (p.plan_name || p.size)) || '').trim();
+  return raw.replace(/(\d(?:\.\d+)?)\s*(mb|gb|tb)\b/gi,(m,n,u)=>n+u.toUpperCase()).replace(/\bsms\b/gi,'SMS').replace(/\bmins?\b/gi,m=>m.toLowerCase());
+}
 function screenBillData(){
   const plans = (billCache.dataPlans||[]).filter(p=>String(p.network)===String(billForm.network)).sort((a,b)=>bpPrice(a)-bpPrice(b));
   const chosen = plans.find(p=>String(p.id)===String(billForm.planId));
@@ -13145,10 +13150,8 @@ function screenBillData(){
   } else if(!chosen){
     body += `<div class="bps-label">Data plan</div>
       <div class="bps-chips"><button class="bps-chip ${!filter?'on':''}" data-dtype="">All Plans</button>${types.map(t=>`<button class="bps-chip ${filter===t?'on':''}" data-dtype="${escAttr(t)}">${escapeHtml(t)}</button>`).join('')}</div>
-      ${shown.length ? `<div class="bps-plans">${shown.map(p=>`
-        <button class="bps-plan" data-plan="${escAttr(p.id)}"><b>${escapeHtml(p.plan_name && String(p.plan_name).toLowerCase()!==String(p.size).toLowerCase() ? p.plan_name : (billsDataSize(p) || billsPlanLabel(p)))}</b>
-          ${bpValidityHtml(billsFirst(p,['validity','plan_validity','duration'])||'')}
-          <div class="pr">${bpN(bpPrice(p))}</div></button>`).join('')}</div>`
+      ${shown.length ? `<div class="bps-rows">${shown.map(p=>`
+        <button class="bps-rowbtn" data-plan="${escAttr(p.id)}"><span><b>${escapeHtml(bpPlanTitle(p))}</b><span class="rs">${escapeHtml([p.plantype, p.validity].filter(Boolean).join(' · '))}</span></span><span class="rp">${bpN(bpPrice(p))}</span></button>`).join('')}</div>`
         : '<div class="bps-empty">No plans available for this network right now.</div>'}`;
   } else {
     const price = bpPrice(chosen); const lbl = billsPlanLabel(chosen);
@@ -13294,7 +13297,7 @@ function screenBillElectricity(){
   if(billLoading && !list.length) body = '<div class="bps-loading">Loading…</div>';
   else if(!chosen){
     body = `<div class="bps-label">Select company</div><div class="bps-rows">${list.map(p=>`
-      <button class="bps-rowbtn" data-disco="${escAttr(bpElecId(p))}"><span><b>${escapeHtml(String(p.name||p.provider||p.company).split(/[ (-]/)[0].toUpperCase())}</b><span class="rs">${escapeHtml(p.name||p.provider||p.company)}</span></span></button>`).join('') || '<div class="bps-empty">No companies available right now.</div>'}</div>`;
+      <button class="bps-rowbtn" data-disco="${escAttr(bpElecId(p))}"><span><b>${escapeHtml(String(p.name||p.provider||p.company).split(/[ (-]/)[0].toUpperCase())}</b><span class="rs">${escapeHtml(p.name||p.provider||p.company)}${p.min_amount?` · Minimum ₦${Number(p.min_amount).toLocaleString('en-NG')}`:''}</span></span></button>`).join('') || '<div class="bps-empty">No companies available right now.</div>'}</div>`;
   } else {
     const nm = chosen.name||chosen.provider||chosen.company; const short = String(nm).split(/[ (-]/)[0].toUpperCase();
     body = bpSelected(BP_ICONS.bolt, short, nm, 'bp-disco-change') +
@@ -13395,7 +13398,7 @@ function screenBillBetting(){
   if(billLoading && !list.length) body = '<div class="bps-loading">Loading…</div>';
   else if(!chosen){
     body = `<div class="bps-label">Select platform</div><div class="bps-grid3">${list.map(b=>`
-      <button class="bps-bet" data-biller="${escAttr(bpBetId(b))}">${bpBetLogoHtml(b)}<span class="nm">${escapeHtml(b.name)}</span></button>`).join('') || '<div class="bps-empty">No platforms available right now.</div>'}</div>`;
+      <button class="bps-bet" data-biller="${escAttr(bpBetId(b))}">${bpBetLogoHtml(b)}<span class="nm">${escapeHtml(b.name)}</span>${b.min_amount?`<span class="nm" style="font-size:10.5px;font-weight:600;opacity:.7;">Min ₦${Number(b.min_amount).toLocaleString('en-NG')}</span>`:''}</button>`).join('') || '<div class="bps-empty">No platforms available right now.</div>'}</div>`;
   } else {
     body = bpSelected(bpBetLogoUrl(chosen) ? `<img src="${escAttr(bpBetLogoUrl(chosen))}" alt="" referrerpolicy="no-referrer">` : BP_ICONS.trophy, chosen.name, `Min ${bpN(min)}`, 'bp-biller-change') +
       `<div class="bps-label">Customer ID</div>${bpField('bp-customer-id', BP_ICONS.trophy, 'Enter your customer/user ID (auto-verifies)', billForm.customerId, 'inputmode="text" autocapitalize="off"')}

@@ -32,8 +32,8 @@
 // VTU/bill payments, independent of whatever markup (including 0%) any
 // individual business sets for itself. There is no business-side markup
 // at all in this app (removed) — this is the ONLY margin the platform
-// earns, applied to Bigisub's raw cost before the charge is made (see
-// computeSalePrice in bigisub-proxy/index.ts).
+// earns, applied to BabsPay's raw cost before the charge is made (see
+// computeSalePrice in bills-proxy/index.ts).
 //
 // It's per-service rather than one blanket percentage, because a flat %
 // doesn't make sense everywhere — funding a ₦50,000 betting wallet at 2%
@@ -83,23 +83,23 @@ const corsHeaders = {
 
 const VALID_PLANS = ["free", "pro", "boss"];
 
-// Same Bigisub credentials bigisub-proxy/index.ts uses — Supabase secrets
-// are shared project-wide across every edge function, so nothing extra
-// needs to be set here. This function only ever reads Bigisub data
-// (platform wallet balance, transaction requery) for monitoring — it
-// never makes a purchase, so it doesn't need BIGISUB_PIN.
-const BIGISUB_BASE = Deno.env.get("BIGISUB_BASE_URL") || "https://api.bigisub.ng";
-const BIGISUB_TOKEN = Deno.env.get("BIGISUB_TOKEN") || "";
+// BabsPay: the same BABSPAY_API_KEY secret the bills-proxy function uses (Supabase secrets are shared by every function).
+// This function only READS from BabsPay (wallet balance, price lists) — it never buys anything.
+const BABSPAY_BASE = "https://babspay.com.ng";
+const BABSPAY_KEY = Deno.env.get("BABSPAY_API_KEY") || "";
 
-async function bigisub(method: "GET" | "POST", path: string) {
-  const res = await fetch(`${BIGISUB_BASE}${path}`, {
-    method,
-    headers: { Authorization: `Token ${BIGISUB_TOKEN}`, "Content-Type": "application/json" },
-  });
-  let data: any = null;
-  try { data = await res.json(); } catch (_e) { /* non-JSON response */ }
-  if (!res.ok) throw new Error((data && (data.message || data.detail)) || `Bigisub request failed (${res.status})`);
-  return data;
+async function babsGet(path: string) {
+  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const res = await fetch(`${BABSPAY_BASE}${path}`, { method: "GET", headers: { Authorization: `Token ${BABSPAY_KEY}`, "Content-Type": "application/json" }, signal: ctrl.signal });
+    let data: any = null;
+    try { data = await res.json(); } catch (_e) { /* non-JSON response */ }
+    const st = String(data?.status ?? "").toLowerCase();
+    if (!data || !["success", "successful"].includes(st)) throw new Error((data && (data.message || data.msg)) || `BabsPay request failed (${res.status})`);
+    return data;
+  } catch (e) {
+    throw new Error(e instanceof Error && e.name === "AbortError" ? "BabsPay took too long to answer." : (e instanceof Error ? e.message : "Could not reach BabsPay."));
+  } finally { clearTimeout(t); }
 }
 
 // Receipts go through notify-email. Fire-and-forget: an email problem can never
@@ -121,8 +121,7 @@ function fireEmail(payload: Record<string, unknown>) {
 const BILL_SERVICES: { key: string; label: string }[] = [
   { key: "airtime", label: "Airtime" }, { key: "data", label: "Data" }, { key: "cable", label: "Cable TV" },
   { key: "electricity", label: "Electricity" }, { key: "betting", label: "Betting Wallet" },
-  { key: "result_checker", label: "Result Checker" }, { key: "isp_smile", label: "Internet — Smile" },
-  { key: "isp_spectranet", label: "Internet — Spectranet" },
+  { key: "identity", label: "Identity Checks" },
 ];
 // Older rows may have been saved as plain "isp"; the label tells Smile from Spectranet.
 function normalizeServiceKey(service: string, label: string | null): string {
@@ -329,7 +328,7 @@ Deno.serve(async (req: Request) => {
       if (error) return json({ error: "Could not load platform pricing — has the platform_settings table been created with the new per-service columns? (see file header) " + error.message }, 500);
       const out: Record<string, number> = {};
       for (const f of PRICING_FIELDS) out[f] = Number((data as Record<string, unknown> | null)?.[f] || 0);
-      // A missing/empty utility fee means the agreed default of ₦50 (same as bigisub-proxy).
+      // A missing/empty utility fee means the agreed default of ₦50 (same as bills-proxy).
       if ((data as Record<string, unknown> | null)?.utility_flat_fee === undefined || (data as Record<string, unknown> | null)?.utility_flat_fee === null) out.utility_flat_fee = 50;
       return json(out, 200);
     }
@@ -463,10 +462,10 @@ Deno.serve(async (req: Request) => {
 
     // =====================================================================
     // VTU service fees: every service has its own switch (fee ON/OFF), a type
-    // (flat ₦ or percent) and a value. Read live by bigisub-proxy on every
+    // (flat ₦ or percent) and a value. Read live by bills-proxy on every
     // plan list and purchase. Needs vtu-fees-setup.sql.
     // =====================================================================
-    const VTU_SERVICES = ["airtime", "data", "cable", "electricity", "betting", "result_checker", "isp_smile", "isp_spectranet"];
+    const VTU_SERVICES = ["airtime", "data", "cable", "electricity", "betting", "identity"];
 
     if (action === "get_vtu_fees") {
       const { data, error } = await admin.from("vtu_service_fees").select("service, enabled, fee_type, fee_value");
@@ -659,20 +658,19 @@ Deno.serve(async (req: Request) => {
     }
 
     // =====================================================================
-    // Betting platform logos: the platforms come from Bigisub; the logo for
+    // Betting platform logos: the platforms come from BabsPay; the logo for
     // each is uploaded here (the app only displays what you upload).
     // =====================================================================
     const LOGO_BUCKET = "betting-logos";
     const MAX_LOGO_BYTES = 300 * 1024;
 
     if (action === "list_betting_logos") {
-      if (!BIGISUB_TOKEN) return json({ error: "BIGISUB_TOKEN isn't set on this function yet." }, 500);
+      if (!BABSPAY_KEY) return json({ error: "BABSPAY_API_KEY isn't set on this function yet." }, 500);
       let billers: any[] = [];
       try {
-        const raw = await bigisub("GET", "/api/v2/betting/billers/");
-        const d = raw?.data;
-        billers = Array.isArray(d) ? d : (Array.isArray(d?.billers) ? d.billers : (Array.isArray(raw) ? raw : []));
-      } catch (e) { return json({ error: e instanceof Error ? e.message : "Could not reach Bigisub." }, 502); }
+        const raw = await babsGet("/api/betting_platforms");
+        billers = (Array.isArray(raw?.data) ? raw.data : []).map((p: any) => ({ code: String(p.service_id || ""), name: p.name }));
+      } catch (e) { return json({ error: e instanceof Error ? e.message : "Could not reach BabsPay." }, 502); }
       const { data: logos, error } = await admin.from("betting_logos").select("biller_code, image_url");
       if (error) return json({ error: "Logos aren't set up yet — run vtu-fees-setup.sql first. (" + error.message + ")" }, 500);
       const by: Record<string, string> = {};
@@ -1016,11 +1014,11 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, flutterwave: result }, 200);
     }
 
-    // BILL PAYMENTS OVERVIEW — platform-wide monitoring for the Bigisub/
+    // BILL PAYMENTS OVERVIEW — platform-wide monitoring for the BabsPay/
     // Flutterwave bill-payments feature. Three things a platform owner
     // actually needs eyes on, none of which are visible from inside any
     // single business's own app:
-    //   1. Bigisub's own wallet balance — the ONE shared balance that
+    //   1. BabsPay's own wallet balance — the ONE shared balance that
     //      funds every business's purchases. If this runs dry, purchases
     //      fail for everyone regardless of individual Bill Wallet
     //      balances, so it's the single most operationally important
@@ -1036,14 +1034,15 @@ Deno.serve(async (req: Request) => {
     if (action === "bill_payments_overview") {
       let bigisubWalletBalance: number | null = null;
       let bigisubError: string | null = null;
-      if (!BIGISUB_TOKEN) {
-        bigisubError = "BIGISUB_TOKEN isn't set on this function yet.";
+      if (!BABSPAY_KEY) {
+        bigisubError = "BABSPAY_API_KEY isn't set on this function yet.";
       } else {
         try {
-          const w = await bigisub("GET", "/api/v2/financial/wallet/balance/");
-          bigisubWalletBalance = w?.balance ?? w?.data?.balance ?? w?.wallet_balance ?? null;
+          const w = await babsGet("/api/balance");
+          const b = Number(w?.data?.balance ?? w?.balance);
+          bigisubWalletBalance = Number.isFinite(b) ? b : null;
         } catch (e) {
-          bigisubError = e instanceof Error ? e.message : "Could not reach Bigisub.";
+          bigisubError = e instanceof Error ? e.message : "Could not reach BabsPay.";
         }
       }
 
@@ -1121,102 +1120,62 @@ Deno.serve(async (req: Request) => {
       }, 200);
     }
 
-    // Platform-wide visibility into what Bigisub is actually charging
-    // right now — pulled live, same endpoints bigisub-proxy uses for the
+    // Platform-wide visibility into what BabsPay is actually charging
+    // right now — pulled live, same endpoints bills-proxy uses for the
     // per-business "Manage Prices" screen, just surfaced here too so you
     // don't need to open a specific business's account to see current
     // costs. Read-only — this never sets or changes anything, since
     // pricing decisions belong to each business individually via their
     // own markup/flat-fee/override settings.
     if (action === "bigisub_service_prices") {
-      if (!BIGISUB_TOKEN) return json({ error: "BIGISUB_TOKEN isn't set on this function yet." }, 500);
-      // Some of Bigisub's list endpoints come back grouped into an object
-      // (e.g. keyed by network name) rather than one flat array — this
-      // guarantees a flat array either way instead of ever handing the
-      // client something list.map() would crash on.
-      const normalizeList = (data: any, key: string): any[] => {
-        const candidate = data?.[key] ?? data?.data ?? data;
-        if (Array.isArray(candidate)) return candidate;
-        if (candidate && typeof candidate === "object") {
-          const flattened: any[] = [];
-          for (const [groupKey, v] of Object.entries(candidate)) {
-            if (Array.isArray(v)) {
-              // Preserve which group (commonly a network name, e.g. "MTN")
-              // each item came from, in case it isn't already a field on
-              // the item itself — the client uses this for a Network
-              // column and doesn't overwrite an existing field of the
-              // same name.
-              flattened.push(...v.map((item: any) => (item && typeof item === "object" && !("network_name" in item)) ? { ...item, network_name: groupKey } : item));
-            }
-          }
-          if (flattened.length > 0) return flattened;
-        }
-        return [];
-      };
-      const fetchList = async (path: string, key: string) => {
-        try {
-          const data = await bigisub("GET", path);
-          return normalizeList(data, key);
-        } catch (e) {
-          return { error: e instanceof Error ? e.message : "Could not fetch." };
-        }
-      };
-      const [dataPlans, cablePlans, resultCheckerPrices, ispSmilePlans, ispSpectranetPlans] = await Promise.all([
-        fetchList("/api/v2/vtu/data/plans/", "plans"),
-        fetchList("/api/v2/vtu/cable/plans/", "plans"),
-        fetchList("/api/v2/bills/result-checker/prices/", "prices"),
-        fetchList("/api/v2/isp/smile/plans/", "plans"),
-        fetchList("/api/v2/isp/spectranet/plans/", "plans"),
-      ]);
-      return json({ data_plans: dataPlans, cable_plans: cablePlans, result_checker_prices: resultCheckerPrices, isp_smile_plans: ispSmilePlans, isp_spectranet_plans: ispSpectranetPlans }, 200);
+      if (!BABSPAY_KEY) return json({ error: "BABSPAY_API_KEY isn't set on this function yet." }, 500);
+      const NET: Record<string, string> = { "1": "MTN", "2": "GLO", "3": "AIRTEL", "4": "9MOBILE" };
+      const safe = async (fn: () => Promise<any[]>) => { try { return await fn(); } catch (e) { return { error: e instanceof Error ? e.message : "Could not fetch." }; } };
+      const dataPlans = await safe(async () => {
+        const raw = await babsGet("/api/data_plans");
+        return (Array.isArray(raw?.data) ? raw.data : []).filter((p: any) => String(p.status).toLowerCase() === "active")
+          .map((p: any) => ({ id: p.plan_id, network_name: NET[String(p.network_id)] || String(p.network || ""), name: p.name, plan_name: p.name, validity: p.validity, amount: Number(p.price), plantype: p.type }));
+      });
+      const cablePlans = await safe(async () => {
+        const raw = await babsGet("/api/cable_plans");
+        return (Array.isArray(raw?.data) ? raw.data : []).filter((p: any) => Number(p.status) === 1)
+          .map((p: any) => ({ id: p.cId, provider: p.provider, name: p.name, plan_name: p.name, amount: Number(p.price) + (Number(p.charge) || 0) }));
+      });
+      return json({ data_plans: dataPlans, cable_plans: cablePlans, result_checker_prices: [], isp_smile_plans: [], isp_spectranet_plans: [] }, 200);
     }
 
-    // Force a status re-check on ANY business's bill-payment transaction
-    // (not just your own, unlike the equivalent action in bigisub-proxy) —
-    // for manually unsticking a pending/failed transaction a business
-    // reports as stuck, without needing to go into their account.
-    if (action === "retry_bill_transaction") {
+    // BabsPay has no "check this order" call, so an unclear (pending) order is settled by a person after looking at the
+    // order in BabsPay's own history (the reference is shown on the card). outcome = "success" (it was delivered:
+    // the customer keeps what they bought) or "refund" (it was NOT delivered: the customer's money goes back).
+    if (action === "retry_bill_transaction" || action === "resolve_bill_transaction") {
       const transactionId = params.transaction_id;
+      const outcome = String(params.outcome || "");
       if (!transactionId) return json({ error: "Missing transaction_id" }, 400);
+      if (!["success", "refund"].includes(outcome)) return json({ error: "Choose whether the order was delivered or should be refunded." }, 400);
       const { data: tx, error: txErr } = await admin.from("bill_transactions").select("*").eq("id", transactionId).maybeSingle();
       if (txErr) return json({ error: txErr.message }, 500);
       if (!tx) return json({ error: "Transaction not found." }, 404);
-      if (!tx.bigisub_tranx_id) return json({ error: "This transaction has no Bigisub reference to check." }, 400);
-
-      // Betting uses its own dedicated requery endpoint (GET, query param);
-      // everything else uses the generic anubis requery (POST, path param).
-      // Same caveat as in bigisub-proxy: the betting query param name is a
-      // best guess, not confirmed from docs.
-      const data = tx.service === "betting"
-        ? await bigisub("GET", `/api/v2/betting/requery/?reference=${encodeURIComponent(tx.bigisub_tranx_id)}`)
-        : await bigisub("POST", `/api/v2/anubis/transactions/${tx.bigisub_tranx_id}/requery/`);
-      // Bigisub wraps replies as { success, data: {...} } — read the inner
-      // status, using its documented values.
-      const inner = (data && typeof data.data === "object" && data.data !== null) ? data.data : (data || {});
-      const statusStr = (inner?.status ?? inner?.Status ?? data?.status ?? "").toString().toLowerCase().trim();
-      const newStatus = ["successful", "completed", "success"].includes(statusStr) ? "success"
-        : ["failed", "cancelled", "canceled", "refunded", "partial", "error"].includes(statusStr) ? "failed"
-        : tx.status;
-      if (newStatus === "failed" && tx.status === "pending") {
-        // Bigisub refunded itself, so give the business its money back —
-        // once (the status guard stops a double click refunding twice).
-        const { data: flipped } = await admin.from("bill_transactions")
-          .update({ status: "failed", bigisub_response: data }).eq("id", transactionId).eq("status", "pending").select("id, sale_price, business_id");
-        if (flipped && flipped.length > 0 && Number(flipped[0].sale_price) > 0) {
-          const { error: refundErr } = await admin.rpc("increment_bill_wallet", { p_business_id: String(flipped[0].business_id), p_amount: Number(flipped[0].sale_price) });
-          if (refundErr) console.error("REFUND FAILED for transaction", transactionId, refundErr.message);
+      if (tx.status !== "pending") return json({ error: "Only pending orders can be settled here." }, 400);
+      const newStatus = outcome === "success" ? "success" : "failed";
+      // The status guard means a double click can never pay out twice.
+      const { data: flipped } = await admin.from("bill_transactions").update({ status: newStatus }).eq("id", transactionId).eq("status", "pending").select("id, sale_price, business_id");
+      if (!flipped || flipped.length === 0) return json({ error: "This order was already settled." }, 409);
+      if (outcome === "refund" && Number(flipped[0].sale_price) > 0) {
+        const amt = Number(flipped[0].sale_price);
+        const { error: refundErr } = await admin.rpc("increment_bill_wallet", { p_business_id: String(flipped[0].business_id), p_amount: amt });
+        await admin.rpc("release_wallet_spend", { p_business_id: String(flipped[0].business_id), p_amount: amt });
+        if (refundErr) {
+          console.error("REFUND FAILED for transaction", transactionId, refundErr.message);
+          await admin.from("bill_transactions").update({ status: "pending" }).eq("id", transactionId);
+          return json({ error: "The refund could not be completed. Nothing was changed. Please try again." }, 500);
         }
-      } else {
-        await admin.from("bill_transactions").update({ status: newStatus, bigisub_response: data }).eq("id", transactionId);
       }
-
       await admin.from("audit_log_platform").insert({
         actor_auth_user_id: callerData.user.id,
-        action: "retry_bill_transaction",
+        action: "resolve_bill_transaction",
         target_business_id: tx.business_id,
-        detail: `Re-checked transaction ${transactionId} — status: ${newStatus}.`,
+        detail: `Settled transaction ${transactionId} as ${outcome === "success" ? "delivered" : "refunded"}.`,
       }).then((r) => { if (r.error) console.log("audit_log_platform insert skipped:", r.error.message); });
-
       return json({ status: newStatus }, 200);
     }
 

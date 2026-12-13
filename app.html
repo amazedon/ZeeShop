@@ -12429,10 +12429,16 @@ function bindBillTopupEvents(){
       if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showErr('Please enter a valid email address.');
       if(!consent) return showErr('Please tick the box to agree before continuing.');
       showErr('');
+      const fullName = [fn, mn, ln].filter(Boolean).join(' ');
+      if(!await appConfirm(`Your name will be: ${fullName}\n\nOnce your dedicated account is opened, this becomes your permanent name in ZeeShop and cannot be changed. Make sure it matches your BVN exactly. Continue?`)) return;
       billVaBusy = true; billVaError = ''; refreshMain();
       try{
         const r = await callSquad('create_virtual_account', { bvn, dob, first_name: fn, middle_name: mn, last_name: ln, gender, address, phone, email, consent: true }, 60000);
         billVa = Object.assign({}, billVa || {}, { account: r.account });
+        { // the names Squad accepted become the owner's name here too (the database does the same and locks it)
+          const tc = (x)=>String(x||'').toLowerCase().replace(/(^|[\s'-])([a-z])/g,(m,p,c)=>p+c.toUpperCase());
+          const u = currentUser(); if(u){ u.firstName = tc(fn); u.lastName = tc(ln); }
+        }
         billAcc = 'squad';                                 // show the new account number straight away
         bpResetVaForm();                                   // clears the BVN/DOB from memory
         logAudit('bill_wallet_squad_account', `Opened dedicated account ${r.account.number}`);

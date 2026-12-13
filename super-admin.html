@@ -307,7 +307,7 @@
     <div class="home-menu" id="home-menu">
       <button class="menu-card" data-tab="overview">
         <span class="mc-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
-        <span class="mc-text"><span class="mc-title">Overview</span><span class="mc-desc">Businesses, Bigisub wallet and total profit</span></span>
+        <span class="mc-text"><span class="mc-title">Overview</span><span class="mc-desc">Businesses, BabsPay wallet and total profit</span></span>
         <span class="mc-arrow">›</span>
       </button>
       <button class="menu-card" data-tab="businesses">
@@ -357,7 +357,7 @@
       <div class="section-heading">Platform Overview</div>
       <div class="overview-row">
         <div class="overview-card"><div class="num" id="ov-businesses">0</div><div class="label">Businesses</div></div>
-        <div class="overview-card"><div class="num" id="ov-bigisub-balance">—</div><div class="label">Bigisub Wallet</div></div>
+        <div class="overview-card"><div class="num" id="ov-bigisub-balance">—</div><div class="label">BabsPay Wallet</div></div>
         <div class="overview-card"><div class="num" id="ov-profit">—</div><div class="label">Total Profit</div></div>
         <div class="overview-card tap" id="ov-pricing-card"><div class="num" id="ov-markup">—</div><div class="label">Pricing Rules →</div></div>
       </div>
@@ -429,8 +429,8 @@
       <div class="section-heading">💳 Bill Payments</div>
 
       <div class="card">
-        <h2>Bigisub Platform Wallet</h2>
-        <p class="subtle">The ONE shared Bigisub balance that funds every business's airtime/data/bill purchases. If this runs dry, purchases fail for everyone — regardless of any individual business's own Bill Wallet balance. Keep an eye on this.</p>
+        <h2>BabsPay Platform Wallet</h2>
+        <p class="subtle">The ONE shared BabsPay balance that funds every business's airtime/data/bill purchases. If this runs dry, purchases fail for everyone — regardless of any individual business's own Bill Wallet balance. Keep an eye on this.</p>
         <div id="bp-bigisub-balance-box"><p class="subtle">Loading…</p></div>
       </div>
 
@@ -473,15 +473,15 @@
 
       <div class="card">
         <h2>Recent Transactions</h2>
-        <p class="subtle">Latest 100 across the whole platform, newest first. Tap Re-check on a pending or failed one to ask Bigisub for its real status.</p>
+        <p class="subtle">Latest 100 across the whole platform, newest first. A pending order means BabsPay gave no clear answer: the customer's money is held until you settle it here.</p>
         <div class="tx-filters" id="bp-tx-filters"></div>
         <div id="bp-recent-cards"></div>
         <div id="bp-recent-empty" class="empty-note hidden">No bill payment transactions yet.</div>
       </div>
 
       <div class="card">
-        <h2>Bigisub Service Prices</h2>
-        <p class="subtle">Live from Bigisub right now — the actual cost your Platform Pricing rules sit on top of. Read-only reference data.</p>
+        <h2>BabsPay Service Prices</h2>
+        <p class="subtle">Live from BabsPay right now — the actual cost your Platform Pricing rules sit on top of. Read-only reference data.</p>
         <button class="btn-outline-sm" id="bp-prices-refresh" style="margin-bottom:10px;">↻ Refresh</button>
         <div id="bp-prices-box"><p class="subtle">Loading…</p></div>
       </div>
@@ -823,7 +823,7 @@
     loadBusinesses();
     loadSiteContent();
     loadBillPaymentsOverview();
-    loadBigisubServicePrices();
+    loadBabsPayServicePrices();
     loadPlatformPricing();
   }
 
@@ -1166,22 +1166,24 @@
           </button>
           <div class="acc-body"><div class="acc-inner"><div class="acc-pad">
             <div class="tx-meta"><span>🏪 ${escapeHtml(t.business_name || '—')}</span><span>👤 ${escapeHtml(t.recipient || '—')}</span><span>🕒 ${new Date(t.created_at).toLocaleString()}</span></div>
-            ${k==='failed' ? '' : `<div class="tx-money"><span>Bigisub cost <b>${fmtNaira(t.cost_price)}</b></span><span>Margin <b style="${margin<0?'color:#B3261E;':''}">${fmtNaira(margin)}</b></span></div>`}
+            ${k==='failed' ? '' : `<div class="tx-money"><span>BabsPay cost <b>${fmtNaira(t.cost_price)}</b></span><span>Margin <b style="${margin<0?'color:#B3261E;':''}">${fmtNaira(margin)}</b></span></div>`}
             ${t.bigisub_tranx_id ? `<div class="tx-id">ID: ${escapeHtml(t.bigisub_tranx_id)}</div>` : ''}
-            ${k!=='success' ? `<div class="tx-actions"><button class="btn-outline-sm" data-bp-retry="${t.id}">Re-check with Bigisub</button></div>` : ''}
+            ${t.status==='pending' ? `<div class="tx-actions"><p class="subtle" style="margin:0 0 8px;">Look this order up in your BabsPay history (use the ID above), then settle it:</p><button class="btn-outline-sm" data-bp-resolve="success" data-bp-tx="${t.id}">It was delivered</button> <button class="btn-outline-sm" data-bp-resolve="refund" data-bp-tx="${t.id}">Not delivered — refund customer</button></div>` : ''}
           </div></div></div>
         </div>`;
     }).join('');
     wireAccordion(box);
-    box.querySelectorAll('[data-bp-retry]').forEach(btn=>{
+    box.querySelectorAll('[data-bp-resolve]').forEach(btn=>{
       btn.addEventListener('click', async ()=>{
-        btn.disabled = true; btn.textContent = 'Checking…';
+        const refund = btn.dataset.bpResolve === 'refund';
+        if(!confirm(refund ? 'Refund this customer? Only do this after confirming in BabsPay that the order was NOT delivered.' : 'Mark this order as delivered? Only do this after confirming in BabsPay that it was delivered.')) return;
+        btn.disabled = true;
         try{
-          await callAdminApi('retry_bill_transaction', { transaction_id: btn.dataset.bpRetry });
+          await callAdminApi('resolve_bill_transaction', { transaction_id: btn.dataset.bpTx, outcome: btn.dataset.bpResolve });
           loadBillPaymentsOverview();
         }catch(e){
-          alert('Re-check failed: ' + e.message);
-          btn.disabled = false; btn.textContent = 'Re-check with Bigisub';
+          alert('Could not settle this order: ' + e.message);
+          btn.disabled = false;
         }
       });
     });
@@ -1192,9 +1194,9 @@
     try{
       const r = await callAdminApi('bill_payments_overview', {});
 
-      // Bigisub platform wallet — the one number that matters most here.
+      // BabsPay platform wallet — the one number that matters most here.
       if(r.bigisub_error){
-        balBox.innerHTML = `<div class="warn-note">Could not fetch Bigisub's balance: ${escapeHtml(r.bigisub_error)}</div>`;
+        balBox.innerHTML = `<div class="warn-note">Could not fetch BabsPay's balance: ${escapeHtml(r.bigisub_error)}</div>`;
         document.getElementById('ov-bigisub-balance').textContent = '—';
       }else{
         balBox.innerHTML = `<div style="font-size:32px;font-weight:900;color:var(--ink);">${fmtNaira(r.bigisub_wallet_balance)}</div>`;
@@ -1207,7 +1209,7 @@
       document.getElementById('bp-stat-profit').textContent = fmtNaira(r.total_profit);
       document.getElementById('ov-profit').textContent = fmtNaira(r.total_profit);
 
-      // By service — every service is listed (Smile and Spectranet included), even at zero.
+      // By service — every service is listed (identity checks included), even at zero.
       const svcBox = document.getElementById('bp-by-service-box');
       const svcRows = Object.entries(r.by_service || {}).map(([key, v])=>({
         label: v.label || key, ok: (v.success_count !== undefined ? v.success_count : v.count) || 0,
@@ -1243,12 +1245,12 @@
     }
   }
 
-  // Tries every field name pattern Bigisub-style APIs commonly use for a
+  // Tries every field name pattern BabsPay-style APIs commonly use for a
   // plan's human-readable size/duration. If nothing matches, we genuinely
   // don't know what field holds it — rather than silently showing just an
   // ID forever, that case is left for the raw-data toggle below to reveal.
   // Same tolerant parsing the shop app uses (see bigisubPlanLabel in
-  // app.html) — Bigisub's plan objects don't share one set of key names,
+  // app.html) — BabsPay's plan objects don't share one set of key names,
   // so every lookup here is case/punctuation-insensitive and tries many
   // plausible names, instead of the old exact-key list that showed a plan
   // as its bare ID (or, worse, showed the numeric "plan" field AS the label).
@@ -1305,7 +1307,7 @@
     const v = firstOf(p, [priceKey, 'amount','price','plan_amount','plan_price','selling_price','cost','cost_price','api_price','user_price','reseller_price']);
     return v;
   }
-  const NETWORK_NAMES = { 1:'MTN', 2:'GLO', 3:'AIRTEL', 4:'9MOBILE' };   // per Bigisub's docs
+  const NETWORK_NAMES = { 1:'MTN', 2:'GLO', 3:'AIRTEL', 4:'9MOBILE' };   // per BabsPay's docs
   function networkLabel(p){
     const n = firstOf(p, ['network_name','networkname','network','network_id','networkid']);
     if(n == null) return '';
@@ -1356,7 +1358,7 @@
           <span class="acc-chev">⌄</span>
         </button>
         <div class="acc-body"><div class="acc-inner"><div class="acc-pad">
-          ${unresolvedCount>0 ? `<p class="subtle" style="color:var(--marigold-dark);margin-top:10px;">${unresolvedCount} of ${list.length} plan${unresolvedCount>1?'s':''} had no recognizable size/name field — shown as "Plan #id". Use "Show raw data" below to see what Bigisub sent.</p>` : ''}
+          ${unresolvedCount>0 ? `<p class="subtle" style="color:var(--marigold-dark);margin-top:10px;">${unresolvedCount} of ${list.length} plan${unresolvedCount>1?'s':''} had no recognizable size/name field — shown as "Plan #id". Use "Show raw data" below to see what BabsPay sent.</p>` : ''}
           <input class="plan-filter" type="search" placeholder="Search ${escapeHtml(title)}… (size, validity, type)" data-plan-filter>
           <div data-groups>${groupsHtml}</div>
           <div class="plan-group-note" data-nomatch style="display:none;padding:8px 2px;">No plans match your search.</div>
@@ -1382,7 +1384,7 @@
     });
   }
 
-  async function loadBigisubServicePrices(){
+  async function loadBabsPayServicePrices(){
     const box = document.getElementById('bp-prices-box');
     box.innerHTML = '<p class="subtle">Loading…</p>';
     try{
@@ -1390,13 +1392,10 @@
       box.innerHTML = [
         renderPriceTable('Data Bundles', r.data_plans, 'amount'),
         renderPriceTable('Cable TV', r.cable_plans, 'amount'),
-        renderPriceTable('Result Checker', r.result_checker_prices, 'amount'),
-        renderPriceTable('Internet — Smile', r.isp_smile_plans, 'amount'),
-        renderPriceTable('Internet — Spectranet', r.isp_spectranet_plans, 'amount'),
       ].join('');
       wireAccordion(box); wirePlanFilters(box);
     }catch(e){
-      box.innerHTML = `<div class="err">Could not load Bigisub prices: ${escapeHtml(e.message)}</div>`;
+      box.innerHTML = `<div class="err">Could not load BabsPay prices: ${escapeHtml(e.message)}</div>`;
     }
   }
 
@@ -1407,9 +1406,7 @@
     cable:          { label:'Cable TV',       icon:'📺', note:'Applied to every cable plan price.' },
     electricity:    { label:'Electricity',    icon:'💡', note:'Typed amount. A flat ₦ is added once per token purchase.' },
     betting:        { label:'Betting',        icon:'🏆', note:'Typed amount. A flat ₦ is added once per funding.' },
-    result_checker: { label:'Result Checker', icon:'🎓', note:'A flat ₦ is added PER PIN (2 pins = twice the amount).' },
-    isp_smile:      { label:'Smile',          icon:'🌐', note:'Applied to every Smile plan price.' },
-    isp_spectranet: { label:'Spectranet',     icon:'🌐', note:'A flat ₦ is added PER unit (quantity 2 = twice the amount).' },
+    identity:       { label:'Identity Checks', icon:'🪪', note:'Applied to every NIN / BVN / slip / TIN / phone-search price.' },
   };
   function feeSummary(f){
     if(!f.enabled || !(Number(f.fee_value) > 0)) return 'No fee';
@@ -1631,7 +1628,7 @@
       const r = await callAdminApi('list_betting_logos', {});
       const list = r.billers || [];
       const fromApi = list.filter(b=>b.api_logo && !b.logo_url).length;
-      box.innerHTML = `<p class="vtu-note">${list.length} platforms from Bigisub. ${fromApi ? fromApi + ' already show a logo supplied by Bigisub.' : 'Bigisub did not supply logos, so upload them here.'}</p>` +
+      box.innerHTML = `<p class="vtu-note">${list.length} platforms from BabsPay. ${fromApi ? fromApi + ' already show a logo supplied by BabsPay.' : 'BabsPay did not supply logos, so upload them here.'}</p>` +
         list.map(b=>`
         <div class="logo-row">
           <div class="logo-box">${(b.logo_url||b.api_logo) ? `<img src="${escapeHtml(b.logo_url||b.api_logo)}" alt="">` : 'No logo'}</div>
@@ -2015,7 +2012,7 @@
     renderBizTable(filtered);
   }
   document.getElementById('biz-search').addEventListener('input', applySearchFilter);
-  document.getElementById('bp-prices-refresh').addEventListener('click', loadBigisubServicePrices);
+  document.getElementById('bp-prices-refresh').addEventListener('click', loadBabsPayServicePrices);
 
   document.getElementById('export-csv-btn').addEventListener('click', ()=>{
     if(allBusinesses.length === 0) return;

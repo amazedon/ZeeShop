@@ -13863,6 +13863,13 @@ function layoutAndDrawBillReceipt(tx, shop, biz, ctx, logoImg){
   const tint  = st==='ok' ? '#E6F3E9' : st==='bad' ? '#FBE9E7' : '#FFF1D9';
 
   // ---- brand ----
+  // ZeeShop logo (the real app icon when it loads; otherwise a drawn Z mark so a receipt is never without one)
+  { const LS = 46, lx = W/2 - LS/2, ly = y - 8;
+    if(ctx){
+      if(__zsLogoImg){ ctx.save(); rrect(lx, ly, LS, LS, 11); ctx.clip(); ctx.drawImage(__zsLogoImg, lx, ly, LS, LS); ctx.restore(); }
+      else { ctx.save(); ctx.fillStyle = NAVY; rrect(lx, ly, LS, LS, 11); ctx.fill(); ctx.fillStyle = GOLD; ctx.font = '900 30px '+FONT; ctx.textAlign = 'center'; ctx.fillText('Z', W/2, ly+34); ctx.restore(); }
+    }
+    y += LS + 20; }
   T('ZeeShop', W/2, 'center', '800 22px '+FONT, NAVY); y += 18;
   T('BILL PAYMENT RECEIPT', W/2, 'center', '700 10px '+FONT, GOLD); y += 14;
   y += 14; LINE(PAD, W-PAD); y += 30;
@@ -13933,7 +13940,14 @@ function layoutAndDrawBillReceipt(tx, shop, biz, ctx, logoImg){
   y += 14;
   return y;
 }
+let __zsLogoImg = null, __zsLogoTried = false;
+function loadZeeShopLogo(){
+  if(__zsLogoImg || __zsLogoTried) return Promise.resolve(__zsLogoImg);
+  __zsLogoTried = true;
+  return new Promise(res=>{ const im = new Image(); im.onload = ()=>{ __zsLogoImg = im; res(im); }; im.onerror = ()=>res(null); im.src = 'icon-192.png'; setTimeout(()=>res(__zsLogoImg), 2500); });
+}
 async function drawBillReceiptToCanvas(canvas, tx){
+  await loadZeeShopLogo();
   const shop = currentShop();
   const biz = business();
   const logoImg = await getLogoImage();

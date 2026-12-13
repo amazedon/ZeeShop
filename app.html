@@ -1741,7 +1741,7 @@ async function syncSettingsWithServer(force){
   if(!force && Date.now() - spLastSync < 8000) return;
   spSyncing = true; spLastSync = Date.now();
   try{
-    const token = await bigisubAuthToken(); if(!token) return;
+    const token = await billsAuthToken(); if(!token) return;
     const headers = { 'apikey': SITE_CONTENT_ANON_KEY, 'Authorization': 'Bearer ' + token };
     const bid = encodeURIComponent(state.business.id);
     const [bRes, sRes] = await Promise.all([
@@ -3661,7 +3661,7 @@ function summarizeSaleLines(lines){
   return { net, gross, returned, sales: sales.size };
 }
 async function itemSalesRpc(name, args){
-  const token = await bigisubAuthToken();
+  const token = await billsAuthToken();
   if(!token) throw new Error('not signed in');
   const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 15000);
   try{
@@ -9981,7 +9981,7 @@ function bindSettingsEvents(){
     const wasAlreadySet = billPinSet;
     if(wasAlreadySet && !/^\d{6}$/.test(billPinOtpDraft)){ toast('Enter the 6-digit code sent to your email.'); return; }
     try{
-      await callBigisub('set_bill_pin', { pin, otp: billPinOtpDraft });
+      await callBills('set_bill_pin', { pin, otp: billPinOtpDraft });
       billPinSet = true; billPinDraft = ''; billPinOtpDraft = ''; billPinOtpSent = false;
       logAudit('bill_pin_updated', wasAlreadySet ? 'Reset the Bill Payments PIN' : 'Set the Bill Payments PIN');
       toast('PIN saved ✅'); refreshMain();
@@ -11564,49 +11564,49 @@ function openCheckInModal(roomId){
   });
 }
 /* ============================================================
-   BILL PAYMENTS — VTU / bills powered by Bigisub (api.bigisub.ng)
+   BILL PAYMENTS — VTU / bills powered by BabsPay (babspay.com.ng)
    ============================================================
-   Bigisub is called ONLY from the bigisub-proxy Supabase Edge Function —
-   never from this file — because the Bigisub partner token and
+   BabsPay is called ONLY from the bills-proxy Supabase Edge Function —
+   never from this file — because the BabsPay partner token and
    transaction PIN are shared platform-wide secrets that must never reach
    the browser. This file collects what the shop wants to buy, shows a
-   cost breakdown (what leaves your Bill Wallet is simply Bigisub's own
+   cost breakdown (what leaves your Bill Wallet is simply BabsPay's own
    cost — no markup layer on this side), and posts that to the edge
    function, which does the actual
-   Bigisub call, debits bill_wallet_balance, and logs the transaction.
+   BabsPay call, debits bill_wallet_balance, and logs the transaction.
 
    Cable TV, Electricity, Betting, and ISP-Smile are VERIFY-THEN-CHARGE
    flows: you confirm the customer's name/account first, then charge.
    Betting's validation_reference is short-lived — fund is called right
    after validate, never delayed or cached across screens.
 
-   Field names differ across services (Bigisub's API, not a bug here):
+   Field names differ across services (BabsPay's API, not a bug here):
    pin vs pin_code, Customer vs Customer_name vs customer_name, etc. —
-   see bigisub-proxy/index.ts for the full rundown.
+   see bills-proxy/index.ts for the full rundown.
    ============================================================ */
-// BIGISUB_FN_URL intentionally NOT declared here as a top-level const —
+// BILLS_FN_URL intentionally NOT declared here as a top-level const —
 // SITE_CONTENT_URL isn't defined until much later in this file (the
 // Supabase client setup block), and a top-level const referencing it here
 // would throw "Cannot access before initialization" the instant the page
 // loads, before anything ever renders. Computed lazily inside
-// callBigisub() below instead, where it's only ever evaluated well after
+// callBills() below instead, where it's only ever evaluated well after
 // the whole script — including that later block — has already run.
-// Bigisub's documented network ids: 1 MTN, 2 GLO, 3 AIRTEL, 4 9MOBILE.
+// BabsPay's documented network ids: 1 MTN, 2 GLO, 3 AIRTEL, 4 9MOBILE.
 // (This list previously had 3 and 4 swapped, which could send an Airtel purchase as 9mobile.)
-const BIGISUB_NETWORKS = [ {id:1,name:'MTN'}, {id:2,name:'GLO'}, {id:3,name:'AIRTEL'}, {id:4,name:'9MOBILE'} ];
+const BILL_NETWORKS = [ {id:1,name:'MTN'}, {id:2,name:'GLO'}, {id:3,name:'AIRTEL'}, {id:4,name:'9MOBILE'} ];
 // The data-plan list carries each plan's network id AND name, so use it to double-check the ids above
-// and correct them if Bigisub's live ids ever differ from its documentation.
+// and correct them if BabsPay's live ids ever differ from its documentation.
 function bpSyncNetworkIds(plans){
   const norm = x=>String(x||'').toUpperCase().replace(/[^A-Z0-9]/g,'').replace('ETISALAT','9MOBILE');
   (plans||[]).forEach(p=>{
     const nm = norm(p && (p.network_name || p.networkName)); const id = Number(p && p.network);
     if(!nm || !Number.isFinite(id)) return;
-    const hit = BIGISUB_NETWORKS.find(n=>norm(n.name)===nm);
+    const hit = BILL_NETWORKS.find(n=>norm(n.name)===nm);
     if(hit && hit.id !== id){ console.warn('Network id corrected from live data:', hit.name, hit.id, '→', id); hit.id = id; }
   });
 }
-// ^ Per Bigisub's docs at time of writing — double-check against your
-// Bigisub dashboard if a purchase comes back "wrong network".
+// ^ Per BabsPay's docs at time of writing — double-check against your
+// BabsPay dashboard if a purchase comes back "wrong network".
 
 let billScreen = 'hub'; // hub | airtime | data | cable | electricity | betting | resultchecker | isp | history | topup
 let billLoading = false;
@@ -11642,8 +11642,8 @@ let billPinOtpDraft = ''; // entered 6-digit code
 let billPinOtpMaskedEmail = '';
 let billCurrency = 'NGN';
 
-// Reference data from Bigisub, cached per app session only — prices and
-// plans can change on Bigisub's end at any time, so never persisted.
+// Reference data from BabsPay, cached per app session only — prices and
+// plans can change on BabsPay's end at any time, so never persisted.
 let billCache = { dataPlans:null, cablePlans:null, electricityProviders:null, resultCheckerPrices:null, bettingBillers:null, ispSmilePlans:null, ispSpectranetPlans:null };
 
 // Working state for whichever purchase form is open. Reset whenever a
@@ -11736,16 +11736,16 @@ async function reconnectOnline(){
     return data.session.access_token;
   }catch(e){ return null; }
 }
-async function bigisubAuthToken(){
+async function billsAuthToken(){
   const { data } = await window.sb.auth.getSession();
   if(data && data.session) return data.session.access_token;
   if(!reconnectPromise) reconnectPromise = reconnectOnline().finally(()=>{ reconnectPromise = null; });
   return await reconnectPromise;
 }
 
-async function callBigisub(action, params){
+async function callBills(action, params){
   if(!navigator.onLine) throw new Error('You need an internet connection for bill payments.');
-  const token = await bigisubAuthToken();
+  const token = await billsAuthToken();
   if(!token) throw new Error('Please log in online first (bill payments need a live connection).');
   // 30s ceiling so a hung connection can't leave a screen stuck forever,
   // and a raw browser "Failed to fetch" is translated into something a
@@ -11756,7 +11756,7 @@ async function callBigisub(action, params){
   const timer = setTimeout(()=>ctrl.abort(), 30000);
   let res;
   try{
-    res = await fetch(`${SITE_CONTENT_URL}/functions/v1/bigisub-proxy`, {
+    res = await fetch(`${SITE_CONTENT_URL}/functions/v1/bills-proxy`, {
       method: 'POST',
       headers: { 'Content-Type':'application/json', 'Authorization':'Bearer '+token, 'apikey': SITE_CONTENT_ANON_KEY },
       body: JSON.stringify({ action, ...params }),
@@ -11775,7 +11775,7 @@ async function callBigisub(action, params){
 }
 
 // There is no business-side markup, flat fee, or price override anymore —
-// this app charges each business exactly what Bigisub costs (the platform
+// this app charges each business exactly what BabsPay costs (the platform
 // may add its own invisible cut server-side; that's never shown here).
 // billCustomerPrice/billPreviewPrice are kept as pass-throughs, rather
 // than deleted outright and every call site rewired, purely to keep this
@@ -11803,43 +11803,43 @@ function billCustomerPrice(costPrice){ return costPrice; }
 // Smallest amount each typed-amount service accepts.
 const BILL_MIN = { airtime: 50, electricity: 500, betting: 1 };
 
-function bigisubNormKey(k){ return String(k).toLowerCase().replace(/[^a-z0-9]/g,''); }
-function bigisubFirst(obj, keys){
+function billsNormKey(k){ return String(k).toLowerCase().replace(/[^a-z0-9]/g,''); }
+function billsFirst(obj, keys){
   if(!obj || typeof obj !== 'object') return null;
   const byNorm = {};
-  for(const k of Object.keys(obj)) byNorm[bigisubNormKey(k)] = obj[k];
+  for(const k of Object.keys(obj)) byNorm[billsNormKey(k)] = obj[k];
   for(const want of keys){
-    const v = byNorm[bigisubNormKey(want)];
+    const v = byNorm[billsNormKey(want)];
     if(v !== undefined && v !== null && typeof v !== 'object' && String(v).trim() !== '') return v;
   }
   return null;
 }
-function bigisubPlanDisabled(p){
+function billsPlanDisabled(p){
   const v = p && p.plan_disabled;
   return v === true || v === 1 || String(v).toLowerCase() === 'true' || String(v) === '1';
 }
-function bigisubPlanPrice(p){
-  const v = bigisubFirst(p, ['display_price','amount','price','plan_amount','plan_price','selling_price','cost','cost_price','api_price','user_price','reseller_price']);
+function billsPlanPrice(p){
+  const v = billsFirst(p, ['display_price','amount','price','plan_amount','plan_price','selling_price','cost','cost_price','api_price','user_price','reseller_price']);
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
 }
-// Bigisub lists the same provider under several spellings ("dstv" and
+// BabsPay lists the same provider under several spellings ("dstv" and
 // "DSTV"). Everything is keyed on the lowercase form so they merge.
-function bigisubCableProvider(p){
-  const v = bigisubFirst(p, ['provider','cable_type','cable_name','cablename','cable','provider_name','biller','company']);
+function billsCableProvider(p){
+  const v = billsFirst(p, ['provider','cable_type','cable_name','cablename','cable','provider_name','biller','company']);
   return v == null ? v : String(v).trim().toLowerCase();
 }
-function bigisubCableName(key){
+function billsCableName(key){
   const names = { dstv:'DStv', gotv:'GOtv', startimes:'StarTimes', showmax:'Showmax' };
   const k = String(key||'').toLowerCase();
   return names[k] || (k.charAt(0).toUpperCase()+k.slice(1));
 }
 // Each cable plan once: same provider + same product code (or name) + same price.
-function bigisubDedupeCablePlans(plans){
+function billsDedupeCablePlans(plans){
   const seen = new Set(), out = [];
   for(const p of (plans||[])){
-    if(bigisubPlanDisabled(p)) continue;
-    const key = [bigisubCableProvider(p), String(p.variation_code || p.product_name || p.name || p.id).toLowerCase(), bigisubPlanPrice(p)].join('|');
+    if(billsPlanDisabled(p)) continue;
+    const key = [billsCableProvider(p), String(p.variation_code || p.product_name || p.name || p.id).toLowerCase(), billsPlanPrice(p)].join('|');
     if(seen.has(key)) continue;
     seen.add(key); out.push(p);
   }
@@ -11847,27 +11847,27 @@ function bigisubDedupeCablePlans(plans){
 }
 // Verification responses: prefer the flat customer_name the server sends,
 // but fall back to searching the raw upstream payload at any depth.
-function bigisubDeepFindByKeys(obj, keys, depth){
+function billsDeepFindByKeys(obj, keys, depth){
   depth = depth || 0;
   if(!obj || typeof obj !== 'object' || depth > 6) return '';
-  const direct = bigisubFirst(obj, keys);
+  const direct = billsFirst(obj, keys);
   if(direct != null) return String(direct).trim();
   for(const v of Object.values(obj)){
     if(v && typeof v === 'object'){
-      const f = bigisubDeepFindByKeys(v, keys, depth + 1);
+      const f = billsDeepFindByKeys(v, keys, depth + 1);
       if(f) return f;
     }
   }
   return '';
 }
-function bigisubNameFromResponse(r){
+function billsNameFromResponse(r){
   if(r && typeof r.customer_name === 'string' && r.customer_name.trim()) return r.customer_name.trim();
-  return bigisubDeepFindByKeys(r && r.raw, ['customer_name','customername','customer','account_name','accountname','subscriber_name','subscriber','card_holder','cardholder','owner','full_name','fullname','client_name','name']);
+  return billsDeepFindByKeys(r && r.raw, ['customer_name','customername','customer','account_name','accountname','subscriber_name','subscriber','card_holder','cardholder','owner','full_name','fullname','client_name','name']);
 }
-// Bigisub sometimes answers HTTP 200 with a failure explained inside the
+// BabsPay sometimes answers HTTP 200 with a failure explained inside the
 // body — surface THAT reason instead of a generic "couldn't verify".
-function bigisubUpstreamMessage(raw){
-  return bigisubDeepFindByKeys(raw, ['message','msg','error','detail','description']);
+function billsUpstreamMessage(raw){
+  return billsDeepFindByKeys(raw, ['message','msg','error','detail','description']);
 }
 
 /* ---------------- HUB ---------------- */
@@ -11879,8 +11879,6 @@ function screenBillPayments(){
   if(billScreen==='cable') return screenBillCable();
   if(billScreen==='electricity') return screenBillElectricity();
   if(billScreen==='betting') return screenBillBetting();
-  if(billScreen==='resultchecker') return screenBillResultChecker();
-  if(billScreen==='isp') return screenBillIsp();
   if(billScreen==='success') return screenBillSuccess();
   const tiles = [
     {id:'airtime', label:'Airtime', hint:'All networks', icon:'📱'},
@@ -11888,8 +11886,6 @@ function screenBillPayments(){
     {id:'cable', label:'Cable TV', hint:'DSTV, GOTV, Startimes', icon:'📺'},
     {id:'electricity', label:'Electricity', hint:'Prepaid & postpaid tokens', icon:'💡'},
     {id:'betting', label:'Fund Betting Wallet', hint:'Bet9ja, SportyBet & more', icon:'🎯'},
-    {id:'resultchecker', label:'Result Checker PINs', hint:'WAEC, NECO, JAMB, NABTEB', icon:'📄'},
-    {id:'isp', label:'Internet (ISP)', hint:'Smile, Spectranet', icon:'📡'},
   ];
   return `
     <h2 class="screen-title">Bill Payments</h2>
@@ -11939,13 +11935,13 @@ function bpHeader(title){
 // action anywhere in the app. Every one of those re-renders re-triggered
 // this exact same auto-load condition again, immediately — a flood of
 // simultaneous requests hammering the server (confirmed in Supabase's own
-// logs: dozens of POSTs to bigisub-proxy in the same second, all failing
+// logs: dozens of POSTs to bills-proxy in the same second, all failing
 // with 502s from the server being overwhelmed) that looked to the person
 // using the app like "Failed to fetch" and "throttling" on everything.
 async function bpLoadWallet(){
   billLoading = true; billWalletError = null; refreshMain();
   try{
-    const r = await callBigisub('my_wallet_summary', {});
+    const r = await callBills('my_wallet_summary', {});
     billWalletBalance = r.wallet_balance; billCurrency = r.currency || 'NGN';
     billPinSet = !!r.bill_pin_set; billPinStatusLoaded = true;
     if(r.bill_fees) billFees = r.bill_fees;
@@ -11961,20 +11957,20 @@ async function bpLoadWallet(){
 async function bpLoadPinStatus(){
   if(billPinStatusLoaded) return;
   try{
-    const r = await callBigisub('my_wallet_summary', {});
+    const r = await callBills('my_wallet_summary', {});
     billPinSet = !!r.bill_pin_set; billPinStatusLoaded = true;
   }catch(e){ /* silent — Settings still renders fine either way, just without knowing PIN status yet */ }
   refreshMain();
 }
 
-// Separate edge function, not part of bigisub-proxy — it's the same
+// Separate edge function, not part of bills-proxy — it's the same
 // Termii email-OTP setup already used for password reset, just scoped to
 // the Bill Payments PIN with its own table so codes can't cross flows.
 async function billSendPinOtp(){
   if(billPinOtpSending) return;
   billPinOtpSending = true; refreshMain();
   try{
-    const token = await bigisubAuthToken();
+    const token = await billsAuthToken();
     if(!token) throw new Error('Please log in online first.');
     const res = await fetch(`${SITE_CONTENT_URL}/functions/v1/send-bill-pin-otp`, {
       method: 'POST',
@@ -12018,8 +12014,6 @@ function bindBillPaymentsEvents(){
   if(billScreen==='cable') bindBillCableEvents();
   if(billScreen==='electricity') bindBillElectricityEvents();
   if(billScreen==='betting') bindBillBettingEvents();
-  if(billScreen==='resultchecker') bindBillResultCheckerEvents();
-  if(billScreen==='isp') bindBillIspEvents();
   if(billScreen==='history') bindBillHistoryEvents();
   if(billScreen==='success') bindBillSuccessEvents();
   bindBpAlertEvents();
@@ -12272,7 +12266,7 @@ function bpFundCardHtml(){
 // ---- Card 2: pay now (card / bank / USSD / transfer) ----
 async function callSquad(action, params, timeoutMs){
   if(!navigator.onLine) throw new Error('You need an internet connection to fund your wallet.');
-  const token = await bigisubAuthToken();
+  const token = await billsAuthToken();
   if(!token) throw new Error('Please log in online first.');
   const ctrl = new AbortController();
   const timer = setTimeout(()=>ctrl.abort(), timeoutMs || 30000);
@@ -12454,7 +12448,7 @@ function bindBillTopupEvents(){
   if(psaSetupBtn) psaSetupBtn.addEventListener('click', async ()=>{
     billPsaLoading = true; refreshMain();
     try{
-      const r = await callBigisub('get_or_create_psa_account', {});
+      const r = await callBills('get_or_create_psa_account', {});
       billPsaAccountNumber = r.account_number; billPsaBankName = r.bank_name; if(r.account_name) billPsaAccountName = r.account_name;
       logAudit('bill_wallet_psa_setup', `Set up top-up account ${r.account_number}`);
       bpStartPsaPolling();
@@ -12501,7 +12495,7 @@ async function bpSyncPsaWallet(manual){
   billPsaSyncing = true; if(manual) refreshMain();
   try{
     const before = Number(billWalletBalance || 0);
-    const r = await callBigisub('my_wallet_summary', {});
+    const r = await callBills('my_wallet_summary', {});
     billWalletBalance = r.wallet_balance;
     if(r.warning && !window.__psaWarned){ window.__psaWarned = true; toast(r.warning); }
     const added = Number(r.wallet_balance || 0) - before;
@@ -12662,8 +12656,8 @@ function bpStopPsaPolling(){
 })();
 
 /* =====================================================================
-   Bill Payments — Bigisub-style dark bottom sheets
-   Same purchase logic as before (callBigisub, PIN, confirm); new screens.
+   Bill Payments — BabsPay-style dark bottom sheets
+   Same purchase logic as before (callBills, PIN, confirm); new screens.
    Every price shown is a WHOLE naira (rounded up) and already includes
    the platform's margin — the person only ever sees one final total.
    ===================================================================== */
@@ -12697,7 +12691,7 @@ const BP_TYPE_COLORS = {
   DATATRANSFER:{bg:'#1B4443',fg:'#3EE0B8'}, COUPON:{bg:'#4A2A2A',fg:'#FF9C9C'},
 };
 const bpN = (n)=> '₦' + Math.ceil(Number(n)||0).toLocaleString('en-NG');
-const bpPrice = (p)=> Math.ceil(bigisubPlanPrice(p));
+const bpPrice = (p)=> Math.ceil(billsPlanPrice(p));
 
 // A message that stays visible INSIDE the sheet (a toast alone is easy to miss).
 let billAlert = null; // { screen, msg, action: 'pin' | 'fund' | null }
@@ -12718,7 +12712,7 @@ function bindBpAlertEvents(){
 async function bpPreflight(price){
   billAlert = null;
   try{
-    const r = await callBigisub('my_wallet_summary', {});
+    const r = await callBills('my_wallet_summary', {});
     billWalletBalance = r.wallet_balance; billPinSet = !!r.bill_pin_set; billPinStatusLoaded = true;
     if(r.bill_fees) billFees = r.bill_fees;
   }catch(e){ if(!navigator.onLine){ bpFailNow(e.message); return false; } /* otherwise the server re-checks everything */ }
@@ -12755,7 +12749,7 @@ function bpSelected(iconSvg, title, sub, changeId){
   return `<div class="bps-sel"><div class="si">${iconSvg}</div><div class="st"><b>${escapeHtml(title)}</b><span>${escapeHtml(sub)}</span></div><button class="bps-change" id="${changeId}">Change ⌄</button></div>`;
 }
 function bpNetTiles(){
-  return `<div class="bps-label">Select network</div><div class="bps-tiles">${BIGISUB_NETWORKS.map(n=>{
+  return `<div class="bps-label">Select network</div><div class="bps-tiles">${BILL_NETWORKS.map(n=>{
     const s = BP_NET_STYLE[n.name]; const on = n.id==billForm.network;
     return `<button class="bps-tile net ${on?'on':''}" data-net="${n.id}"><span class="bps-logo" style="background:${s.bg};color:${s.fg}">${s.l}</span><span>${n.name}</span>${on?'<i class="bps-tick">✓</i>':''}</button>`;
   }).join('')}</div>`;
@@ -12799,16 +12793,16 @@ function bpBenSave(type, value, label){
   list.unshift({ value, label: label || (prev && prev.label) || '' });     // most recently used first
   try{ localStorage.setItem(bpBenKey(type), JSON.stringify(list.slice(0, 30))); }catch(_e){}
   // Also keep it on the server, so it is still there after logout / on another phone.
-  callBigisub('ben_save', { type, value, label: label || (prev && prev.label) || '' }).catch(()=>{});
+  callBills('ben_save', { type, value, label: label || (prev && prev.label) || '' }).catch(()=>{});
 }
-const BP_BEN_TYPES = ['phone','card','meter','bet','smile','spectranet'];
+const BP_BEN_TYPES = ['phone','card','meter','bet'];
 let bpBenSynced = false;
 // Pull the saved numbers from the server (once per session) and merge them with this phone's list.
 async function bpBenSync(){
   if(bpBenSynced || !navigator.onLine) return;
   bpBenSynced = true;
   try{
-    const r = await callBigisub('ben_list', {});
+    const r = await callBills('ben_list', {});
     const items = (r && r.items) || [];
     let changed = false;
     BP_BEN_TYPES.forEach(t=>{
@@ -12818,14 +12812,14 @@ async function bpBenSync(){
       const localOnly = local.filter(b=>!seen.has(bpBenNorm(t, b.value)));
       const merged = server.concat(localOnly).slice(0, 30);
       if(JSON.stringify(merged) !== JSON.stringify(local)){ try{ localStorage.setItem(bpBenKey(t), JSON.stringify(merged)); changed = true; }catch(_e){} }
-      localOnly.forEach(b=>callBigisub('ben_save', { type:t, value:b.value, label:b.label }).catch(()=>{}));   // numbers saved before the server copy existed
+      localOnly.forEach(b=>callBills('ben_save', { type:t, value:b.value, label:b.label }).catch(()=>{}));   // numbers saved before the server copy existed
     });
     if(changed && route==='billpayments') refreshMain();
   }catch(_e){ bpBenSynced = false; }
 }
 function bpBenRemove(type, value){
   try{ localStorage.setItem(bpBenKey(type), JSON.stringify(bpBenList(type).filter(b=>b.value !== value))); }catch(_e){}
-  callBigisub('ben_remove', { type, value }).catch(()=>{});
+  callBills('ben_remove', { type, value }).catch(()=>{});
 }
 const BP_ICON_SAVED = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
 // Every number / code used in a successful purchase is saved automatically; the latest few show here as one-tap chips.
@@ -12964,7 +12958,7 @@ function bindBillSuccessEvents(){
   // Quietly swap in the saved history record for this purchase, so this receipt is exactly the one History shows.
   (async ()=>{
     try{
-      const r = await callBigisub('list_transactions', {});
+      const r = await callBills('list_transactions', {});
       const list = (r && r.transactions) || [];
       const tid = String(s.tid || '');
       const rec = (tid && list.find(x=>String(x.bigisub_tranx_id||'')===tid)) ||
@@ -12988,10 +12982,10 @@ function bindBillSuccessEvents(){
   });
 }
 
-/* ---------------- Plan helpers (live Bigisub data) ---------------- */
-// Finds a data size like "20MB" / "1.5GB" whichever way Bigisub splits it:
+/* ---------------- Plan helpers (live BabsPay data) ---------------- */
+// Finds a data size like "20MB" / "1.5GB" whichever way BabsPay splits it:
 // all in one field, number and unit in separate fields, or inside the plan name.
-function bigisubDataSize(p){
+function billsDataSize(p){
   const full = /(\d+(?:[.,]\d+)?)\s*(TB|GB|MB|KB|G|M)(?![A-Za-z])/i;
   const fields = ['size','plan_size','data_size','plan_volume','volume','data_volume','plan_name','name','product_name','title','label','plan','data','datasize','description','variation_name','variation_code','code'];
   const vals = fields.map(k=>p && p[k]).filter(v=>v!==undefined && v!==null && String(v).trim()!=='').map(v=>String(v).trim());
@@ -13006,26 +13000,26 @@ function bigisubDataSize(p){
   const unit = vals.map(v=>v.match(/^(KB|MB|GB|TB)$/i)).find(Boolean);
   if(num && unit) return fmtDataAmount(parseFloat(num[1]), unit[1].toUpperCase());
   // 4. a bare number: a low price per unit means MB, otherwise GB
-  if(num){ const n = parseFloat(num[1]); const price = bigisubPlanPrice(p); return n + ((price > 0 && price/n < 20) ? 'MB' : 'GB'); }
+  if(num){ const n = parseFloat(num[1]); const price = billsPlanPrice(p); return n + ((price > 0 && price/n < 20) ? 'MB' : 'GB'); }
   return '';   // nothing usable found — the caller shows the plan's name instead (never "0GB")
 }
 function fmtDataAmount(n, u){
   if(u==='MB' && n>=1024){ n = n/1024; u='GB'; }
   return (Math.round(n*100)/100) + u;
 }
-function bigisubPlanLabel(p){
+function billsPlanLabel(p){
   if(!p) return '';
   if(p.plantype != null || p.plan_volume != null || p.size != null){
-    const size = bigisubDataSize(p); const validity = bigisubFirst(p, ['validity','plan_validity','duration']);
+    const size = billsDataSize(p); const validity = billsFirst(p, ['validity','plan_validity','duration']);
     if(size) return validity ? `${size} - ${validity}` : size;
   }
-  const direct = bigisubFirst(p, ['product_name','name','plan_name','variation_name','plan','title','label','description']);
+  const direct = billsFirst(p, ['product_name','name','plan_name','variation_name','plan','title','label','description']);
   if(direct) return String(direct);
-  const code = bigisubFirst(p, ['variation_code','code']);
+  const code = billsFirst(p, ['variation_code','code']);
   if(code) return String(code).replace(/[-_]/g,' ');
   return 'Plan ' + (p.id!==undefined ? p.id : '');
 }
-function bpNetName(){ const n = BIGISUB_NETWORKS.find(x=>x.id==billForm.network); return n ? n.name : ''; }
+function bpNetName(){ const n = BILL_NETWORKS.find(x=>x.id==billForm.network); return n ? n.name : ''; }
 function bpEnsure(key, loader){ if(!billCache[key] && !billLoading) loader(); }
 function bpBackBind(){ /* the ✕ button (#bp-back) is wired once in bindBillPaymentsEvents */ }
 function bpMinAmt(x){ return Math.max(1, Number(x)||1); }
@@ -13070,7 +13064,7 @@ function bindBillAirtimeEvents(){
     const pin = await billPromptPin(); if(pin===null) return;
     billPurchaseInFlight = true; billPurchaseStage = ''; refreshMain();
     try{
-      const r = await callBigisub('airtime_purchase', { network: Number(billForm.network), phone_number: billForm.phone.trim(), amount, client_ref: billGetClientRef(), bill_pin: pin });
+      const r = await callBills('airtime_purchase', { network: Number(billForm.network), phone_number: billForm.phone.trim(), amount, client_ref: billGetClientRef(), bill_pin: pin });
       billWalletBalance = r.wallet_balance;
       billRecordTxAttribution(billGetClientRef());
       bpBenSave('phone', billForm.phone);
@@ -13087,7 +13081,7 @@ async function bpLoadDataPlans(){
   if(billCache.dataPlans){ refreshMain(); return; }
   if(billLoading) return;
   billLoading = true; refreshMain();
-  try{ const all = (await callBigisub('data_plans', {})).plans || []; bpSyncNetworkIds(all); billCache.dataPlans = all.filter(p=>!bigisubPlanDisabled(p)); }
+  try{ const all = (await callBills('data_plans', {})).plans || []; bpSyncNetworkIds(all); billCache.dataPlans = all.filter(p=>!billsPlanDisabled(p)); }
   catch(e){ toast(e.message); billCache.dataPlans = []; }
   billLoading = false; refreshMain();
 }
@@ -13109,7 +13103,8 @@ function bpDataBadge(type){
 function screenBillData(){
   const plans = (billCache.dataPlans||[]).filter(p=>String(p.network)===String(billForm.network)).sort((a,b)=>bpPrice(a)-bpPrice(b));
   const chosen = plans.find(p=>String(p.id)===String(billForm.planId));
-  const types = [...new Set(plans.map(p=>p.plantype).filter(Boolean))];
+  const BUCKET_ORDER = ['1-3 DAYS','WEEKLY','2 WEEKS','MONTHLY','LONG TERM'];
+  const types = [...new Set(plans.map(p=>p.plantype).filter(Boolean))].sort((x,y)=>{ const i=BUCKET_ORDER.indexOf(x), j=BUCKET_ORDER.indexOf(y); return (i<0?99:i)-(j<0?99:j); });
   const filter = billForm.dataType || '';
   const shown = filter ? plans.filter(p=>String(p.plantype)===filter) : plans;
   let body = bpNetTiles();
@@ -13119,13 +13114,13 @@ function screenBillData(){
     body += `<div class="bps-label">Data plan</div>
       <div class="bps-chips"><button class="bps-chip ${!filter?'on':''}" data-dtype="">All Plans</button>${types.map(t=>`<button class="bps-chip ${filter===t?'on':''}" data-dtype="${escAttr(t)}">${escapeHtml(t)}</button>`).join('')}</div>
       ${shown.length ? `<div class="bps-plans">${shown.map(p=>`
-        <button class="bps-plan" data-plan="${escAttr(p.id)}"><b>${escapeHtml(bigisubDataSize(p) || bigisubPlanLabel(p))}</b>
-          ${bpValidityHtml(bigisubFirst(p,['validity','plan_validity','duration'])||'')}
-          <div class="pr">${bpN(bpPrice(p))}</div>${bpDataBadge(p.plantype)}</button>`).join('')}</div>`
+        <button class="bps-plan" data-plan="${escAttr(p.id)}"><b>${escapeHtml(billsDataSize(p) || billsPlanLabel(p))}</b>
+          ${bpValidityHtml(billsFirst(p,['validity','plan_validity','duration'])||'')}
+          <div class="pr">${bpN(bpPrice(p))}</div></button>`).join('')}</div>`
         : '<div class="bps-empty">No plans available for this network right now.</div>'}`;
   } else {
-    const price = bpPrice(chosen); const lbl = bigisubPlanLabel(chosen);
-    body += bpSelected(BP_ICONS.wifi, lbl, `${bpN(price)} · ${String(chosen.plantype||'').toUpperCase()}`, 'bp-plan-change') +
+    const price = bpPrice(chosen); const lbl = billsPlanLabel(chosen);
+    body += bpSelected(BP_ICONS.wifi, lbl, `${bpN(price)} · ${chosen.validity||''}`, 'bp-plan-change') +
       `<div class="bps-label">Phone number</div>${bpField('bp-phone', BP_ICONS.phone, '08012345678', billForm.phone, 'type="tel" inputmode="tel"')}${bpBenLink('phone')}
        ${bpTotal('Total Amount', `${bpNetName()} ${lbl}`, price)}`;
   }
@@ -13144,13 +13139,13 @@ function bindBillDataEvents(){
     if(billPurchaseInFlight) return;
     const chosen = (billCache.dataPlans||[]).find(p=>String(p.id)===String(billForm.planId));
     if(!billForm.phone.trim() || !chosen){ toast('Enter a phone number and select a plan.'); return; }
-    const price = bpPrice(chosen); const lbl = bigisubPlanLabel(chosen);
+    const price = bpPrice(chosen); const lbl = billsPlanLabel(chosen);
     if(!(await bpPreflight(price))) return;
     if(!await appConfirm(`Buy ${bpNetName()} ${lbl} for ${billForm.phone}? This deducts ${fmtMoney(price)} from your Bill Wallet.`)) return;
     const pin = await billPromptPin(); if(pin===null) return;
     billPurchaseInFlight = true; billPurchaseStage = ''; refreshMain();
     try{
-      const r = await callBigisub('data_purchase', { network: Number(billForm.network), phone_number: billForm.phone.trim(), plan: chosen.id, ported_number: !!billForm.ported, client_ref: billGetClientRef(), bill_pin: pin });
+      const r = await callBills('data_purchase', { network: Number(billForm.network), phone_number: billForm.phone.trim(), plan: chosen.id, ported_number: !!billForm.ported, client_ref: billGetClientRef(), bill_pin: pin });
       billWalletBalance = r.wallet_balance;
       billRecordTxAttribution(billGetClientRef());
       bpBenSave('phone', billForm.phone);
@@ -13167,35 +13162,35 @@ async function bpLoadCablePlans(){
   if(billCache.cablePlans){ refreshMain(); return; }
   if(billLoading) return;
   billLoading = true; refreshMain();
-  try{ billCache.cablePlans = bigisubDedupeCablePlans((await callBigisub('cable_plans', {})).plans || []); }
+  try{ billCache.cablePlans = billsDedupeCablePlans((await callBills('cable_plans', {})).plans || []); }
   catch(e){ toast(e.message); billCache.cablePlans = []; }
   billLoading = false; refreshMain();
 }
 function screenBillCable(){
   const all = billCache.cablePlans || [];
-  const providers = [...new Set(all.map(p=>bigisubCableProvider(p)))].filter(Boolean);
-  const plans = all.filter(p=>bigisubCableProvider(p)===billForm.cableType).sort((a,b)=>bpPrice(a)-bpPrice(b));
+  const providers = [...new Set(all.map(p=>billsCableProvider(p)))].filter(Boolean);
+  const plans = all.filter(p=>billsCableProvider(p)===billForm.cableType).sort((a,b)=>bpPrice(a)-bpPrice(b));
   const chosen = plans.find(p=>String(p.id)===String(billForm.planId));
   const verified = !!billForm.cableCustomerName;
   let body = '';
   if(billLoading && !all.length) body = '<div class="bps-loading">Loading…</div>';
   else {
     body += `<div class="bps-label">Select provider</div><div class="bps-tiles">${providers.map(k=>{
-      const s = BP_CABLE_STYLE[k] || { n:bigisubCableName(k), l:String(k).charAt(0).toUpperCase(), bg:'linear-gradient(135deg,#6B63FF,#3D36C4)', fg:'#E0DEFF' };
+      const s = BP_CABLE_STYLE[k] || { n:billsCableName(k), l:String(k).charAt(0).toUpperCase(), bg:'linear-gradient(135deg,#6B63FF,#3D36C4)', fg:'#E0DEFF' };
       const on = billForm.cableType===k;
       return `<button class="bps-tile ${on?'on':''}" data-cprov="${escAttr(k)}"><span class="bps-logo" style="background:${s.bg};color:${s.fg}">${s.l}</span><span>${escapeHtml(s.n)}</span>${on?'<i class="bps-tick">✓</i>':''}</button>`;
     }).join('')}</div>`;
     if(billForm.cableType && !chosen){
       body += `<div class="bps-label">Select plan</div><div class="bps-rows">${plans.map(p=>`
-        <button class="bps-rowbtn" data-cplan="${escAttr(p.id)}"><span>${escapeHtml(bigisubPlanLabel(p))}</span><span class="rp">${bpN(bpPrice(p))}</span></button>`).join('') || '<div class="bps-empty">No plans for this provider right now.</div>'}</div>`;
+        <button class="bps-rowbtn" data-cplan="${escAttr(p.id)}"><span>${escapeHtml(billsPlanLabel(p))}</span><span class="rp">${bpN(bpPrice(p))}</span></button>`).join('') || '<div class="bps-empty">No plans for this provider right now.</div>'}</div>`;
     } else if(chosen){
-      body += bpSelected(BP_ICONS.tv, bigisubPlanLabel(chosen), bpN(bpPrice(chosen)), 'bp-plan-change') +
+      body += bpSelected(BP_ICONS.tv, billsPlanLabel(chosen), bpN(bpPrice(chosen)), 'bp-plan-change') +
         `<div class="bps-label">Smartcard / IUC number</div>
          ${bpField('bp-cardno', BP_ICONS.card, 'Enter smartcard number (auto-verifies)', billForm.cardNo, 'inputmode="numeric"')}
          <div class="bps-status" id="bp-cable-status">${bpStatusHtml(billForm.cableVerifying, billForm.cableCustomerName, billForm.cableVerifyError)}</div>
          ${bpBenLink('card')}
          <div class="bps-label">Phone number</div>${bpField('bp-phone', BP_ICONS.phone, 'e.g. 08012345678', billForm.phone, 'type="tel" inputmode="tel"')}
-         ${bpTotal('Total Amount', `${bigisubCableName(billForm.cableType)} - ${bigisubPlanLabel(chosen)}`, bpPrice(chosen))}`;
+         ${bpTotal('Total Amount', `${billsCableName(billForm.cableType)} - ${billsPlanLabel(chosen)}`, bpPrice(chosen))}`;
     }
   }
   return bpSheet(BP_ICONS.tv, 'Cable TV', 'Subscribe to your favourite TV', body, chosen ? bpCta('bp-cable-confirm','Pay Subscription') : '');
@@ -13204,10 +13199,10 @@ async function bpVerifyCable(){
   if(billForm.cableVerifying || !billForm.cableType || billForm.cardNo.trim().length < 6) return;
   billForm.cableVerifying = true; billForm.cableVerifyError = ''; billForm.cableCustomerName = ''; bpSetStatus('bp-cable-status', bpStatusHtml(true));
   try{
-    const r = await callBigisub('cable_verify', { cable_name: billForm.cableType, card_no: billForm.cardNo.trim() });
-    const name = bigisubNameFromResponse(r);
+    const r = await callBills('cable_verify', { cable_name: billForm.cableType, card_no: billForm.cardNo.trim() });
+    const name = billsNameFromResponse(r);
     if(name) billForm.cableCustomerName = name;
-    else billForm.cableVerifyError = bigisubUpstreamMessage(r && r.raw) || "Couldn't verify this card — check the number and the provider.";
+    else billForm.cableVerifyError = billsUpstreamMessage(r && r.raw) || "Couldn't verify this card — check the number and the provider.";
   }catch(e){ billForm.cableVerifyError = e.message || 'Verification failed.'; }
   billForm.cableVerifying = false; bpSetStatus('bp-cable-status', bpStatusHtml(false, billForm.cableCustomerName, billForm.cableVerifyError));
 }
@@ -13232,16 +13227,16 @@ function bindBillCableEvents(){
     if(!billForm.phone.trim()){ toast('Enter a phone number.'); return; }
     const price = bpPrice(chosen);
     if(!(await bpPreflight(price))) return;
-    if(!await appConfirm(`Pay ${bigisubPlanLabel(chosen)} for ${billForm.cableCustomerName}? This deducts ${fmtMoney(price)} from your Bill Wallet.`)) return;
+    if(!await appConfirm(`Pay ${billsPlanLabel(chosen)} for ${billForm.cableCustomerName}? This deducts ${fmtMoney(price)} from your Bill Wallet.`)) return;
     const pin = await billPromptPin(); if(pin===null) return;
     billPurchaseInFlight = true; billPurchaseStage = ''; refreshMain();
     try{
-      const r = await callBigisub('cable_purchase', { cable_type: billForm.cableType, card_no: billForm.cardNo.trim(), phone_number: billForm.phone.trim(), amount: chosen.amount!==undefined?chosen.amount:bigisubPlanPrice(chosen), plan_id: chosen.id, customer_name: billForm.cableCustomerName, client_ref: billGetClientRef(), bill_pin: pin });
+      const r = await callBills('cable_purchase', { cable_type: billForm.cableType, card_no: billForm.cardNo.trim(), phone_number: billForm.phone.trim(), amount: chosen.amount!==undefined?chosen.amount:billsPlanPrice(chosen), plan_id: chosen.id, customer_name: billForm.cableCustomerName, client_ref: billGetClientRef(), bill_pin: pin });
       billWalletBalance = r.wallet_balance;
       billRecordTxAttribution(billGetClientRef());
       bpBenSave('card', billForm.cardNo, billForm.cableCustomerName);
-      logAudit('bill_cable', `Paid ${bigisubPlanLabel(chosen)} for card ${billForm.cardNo} (${billForm.cableCustomerName})`);
-      const info = bpSuccessInfo(r, `${bigisubCableName(billForm.cableType)} ${bigisubPlanLabel(chosen)}`, 'Smartcard', billForm.cardNo.trim(), price, 'Cable TV');
+      logAudit('bill_cable', `Paid ${billsPlanLabel(chosen)} for card ${billForm.cardNo} (${billForm.cableCustomerName})`);
+      const info = bpSuccessInfo(r, `${billsCableName(billForm.cableType)} ${billsPlanLabel(chosen)}`, 'Smartcard', billForm.cardNo.trim(), price, 'Cable TV');
       billPurchaseInFlight = false; billPurchaseStage = ''; bpShowSuccess(info); return;
     }catch(e){ bpFailSet(e.message); }
     billPurchaseInFlight = false; billPurchaseStage = ''; refreshMain();
@@ -13253,7 +13248,7 @@ async function bpLoadElectricityProviders(){
   if(billCache.electricityProviders){ refreshMain(); return; }
   if(billLoading) return;
   billLoading = true; refreshMain();
-  try{ billCache.electricityProviders = (await callBigisub('electricity_providers', {})).providers || []; }
+  try{ billCache.electricityProviders = (await callBills('electricity_providers', {})).providers || []; }
   catch(e){ toast(e.message); billCache.electricityProviders = []; }
   billLoading = false; refreshMain();
 }
@@ -13287,10 +13282,10 @@ async function bpVerifyMeter(){
   if(billForm.elecVerifying || !billForm.company || billForm.meterNo.trim().length < 6) return;
   billForm.elecVerifying = true; billForm.elecVerifyError = ''; billForm.elecCustomerName = ''; billForm.elecCustomerAddress = ''; bpSetStatus('bp-elec-status', bpStatusHtml(true));
   try{
-    const r = await callBigisub('electricity_verify', { company: billForm.company, meter_no: billForm.meterNo.trim(), meter_type: billForm.meterType });
-    const name = bigisubNameFromResponse(r);
+    const r = await callBills('electricity_verify', { company: billForm.company, meter_no: billForm.meterNo.trim(), meter_type: billForm.meterType });
+    const name = billsNameFromResponse(r);
     if(name){ billForm.elecCustomerName = name; billForm.elecCustomerAddress = (r && r.customer_address) || ''; }
-    else billForm.elecVerifyError = bigisubUpstreamMessage(r && r.raw) || "Couldn't verify this meter — check the number, the company, and prepaid/postpaid.";
+    else billForm.elecVerifyError = billsUpstreamMessage(r && r.raw) || "Couldn't verify this meter — check the number, the company, and prepaid/postpaid.";
   }catch(e){ billForm.elecVerifyError = e.message || 'Verification failed.'; }
   billForm.elecVerifying = false; bpSetStatus('bp-elec-status', bpStatusHtml(false, billForm.elecCustomerName, billForm.elecVerifyError));
 }
@@ -13322,7 +13317,7 @@ function bindBillElectricityEvents(){
     const pin = await billPromptPin(); if(pin===null) return;
     billPurchaseInFlight = true; billPurchaseStage = ''; refreshMain();
     try{
-      const r = await callBigisub('electricity_pay', { company: billForm.company, meter_no: billForm.meterNo.trim(), meter_type: billForm.meterType, phone_number: billForm.phone.trim(), amount, customer_name: billForm.elecCustomerName, customer_address: billForm.elecCustomerAddress || '', client_ref: billGetClientRef(), bill_pin: pin });
+      const r = await callBills('electricity_pay', { company: billForm.company, meter_no: billForm.meterNo.trim(), meter_type: billForm.meterType, phone_number: billForm.phone.trim(), amount, customer_name: billForm.elecCustomerName, customer_address: billForm.elecCustomerAddress || '', client_ref: billGetClientRef(), bill_pin: pin });
       billWalletBalance = r.wallet_balance;
       billRecordTxAttribution(billGetClientRef());
       bpBenSave('meter', billForm.meterNo, billForm.elecCustomerName);
@@ -13339,7 +13334,7 @@ async function bpLoadBettingBillers(){
   if(billCache.bettingBillers){ refreshMain(); return; }
   if(billLoading) return;
   billLoading = true; refreshMain();
-  try{ billCache.bettingBillers = (await callBigisub('betting_billers', {})).billers || []; }
+  try{ billCache.bettingBillers = (await callBills('betting_billers', {})).billers || []; }
   catch(e){ toast(e.message); billCache.bettingBillers = []; }
   billLoading = false; refreshMain();
 }
@@ -13386,7 +13381,7 @@ async function bpVerifyBet(){
   if(billForm.betVerifying || !billForm.billerCode || billForm.customerId.trim().length < 4) return;
   billForm.betVerifying = true; billForm.betVerifyError = ''; billForm.betName = ''; bpSetStatus('bp-bet-status', bpStatusHtml(true));
   try{
-    const r = await callBigisub('betting_validate', { biller_code: billForm.billerCode, customer_id: billForm.customerId.trim() });
+    const r = await callBills('betting_validate', { biller_code: billForm.billerCode, customer_id: billForm.customerId.trim() });
     billForm.betName = r.customer_name || billForm.customerId.trim();
   }catch(e){ billForm.betVerifyError = e.message || "Couldn't validate this customer ID."; }
   billForm.betVerifying = false; bpSetStatus('bp-bet-status', bpStatusHtml(false, billForm.betName, billForm.betVerifyError));
@@ -13413,192 +13408,20 @@ function bindBillBettingEvents(){
     if(!(await bpPreflight(price))) return;
     billPurchaseInFlight = true; billPurchaseStage = 'Validating…'; refreshMain();
     let validation;
-    try{ validation = await callBigisub('betting_validate', { biller_code: billForm.billerCode, customer_id: billForm.customerId.trim() }); }
+    try{ validation = await callBills('betting_validate', { biller_code: billForm.billerCode, customer_id: billForm.customerId.trim() }); }
     catch(e){ bpFailNow(e.message); return; }
-    const bettingName = validation.customer_name || bigisubNameFromResponse(validation) || billForm.customerId;
+    const bettingName = validation.customer_name || billsNameFromResponse(validation) || billForm.customerId;
     if(!await appConfirm(`Fund ${bettingName} with ₦${amount}? This deducts ${fmtMoney(price)} from your Bill Wallet.`)){ billPurchaseInFlight=false; billPurchaseStage=''; refreshMain(); return; }
     const pin = await billPromptPin();
     if(pin===null){ billPurchaseInFlight=false; billPurchaseStage=''; refreshMain(); return; }
     billPurchaseStage = 'Funding…'; refreshMain();
     try{
-      const r = await callBigisub('betting_fund', { biller_code: billForm.billerCode, customer_id: billForm.customerId.trim(), customer_name: bettingName, amount, validation_reference: validation.validation_reference, client_ref: billGetClientRef(), bill_pin: pin });
+      const r = await callBills('betting_fund', { biller_code: billForm.billerCode, customer_id: billForm.customerId.trim(), customer_name: bettingName, amount, validation_reference: validation.validation_reference, client_ref: billGetClientRef(), bill_pin: pin });
       billWalletBalance = r.wallet_balance;
       billRecordTxAttribution(billGetClientRef());
       bpBenSave('bet', billForm.customerId, bettingName);
       logAudit('bill_betting', `Funded ${billForm.customerId} (${bettingName}) with ₦${amount}`);
       const info = bpSuccessInfo(r, `${chosen ? chosen.name : 'Betting'} Wallet`, 'Customer ID', billForm.customerId.trim(), price, 'Betting');
-      billPurchaseInFlight = false; billPurchaseStage = ''; bpShowSuccess(info); return;
-    }catch(e){ bpFailSet(e.message); }
-    billPurchaseInFlight = false; billPurchaseStage = ''; refreshMain();
-  });
-}
-
-/* ---------------- RESULT CHECKER ---------------- */
-async function bpLoadResultCheckerPrices(){
-  if(billCache.resultCheckerPrices){ refreshMain(); return; }
-  if(billLoading) return;
-  billLoading = true; refreshMain();
-  try{ billCache.resultCheckerPrices = (await callBigisub('result_checker_prices', {})).prices || []; }
-  catch(e){ toast(e.message); billCache.resultCheckerPrices = []; }
-  billLoading = false; refreshMain();
-}
-const bpExamKey = (x)=> x.exam||x.exam_type||x.name;
-const BP_EXAM_DOT = { WAEC:'#46C25A', NECO:'#3B82F6', NABTEB:'#F59E0B', JAMB:'#EF4444' };
-function screenBillResultChecker(){
-  const exams = billCache.resultCheckerPrices || [];
-  const chosen = exams.find(x=>String(bpExamKey(x))===String(billForm.examName));
-  const qty = [1,2,5].includes(Number(billForm.qty)) ? Number(billForm.qty) : 1;
-  const dot = (x)=>`<span class="bps-dot" style="background:${BP_EXAM_DOT[String(bpExamKey(x)).toUpperCase()]||'#9C9AC0'}"></span>`;
-  let body = `<div class="bps-label">Purchase mode</div><div class="bps-chips"><button class="bps-chip on">🛒 Buy Now</button></div><div class="bps-label">Exam type</div>`;
-  if(billLoading && !exams.length) body += '<div class="bps-loading">Loading…</div>';
-  else {
-    if(chosen){
-      body += `<button class="bps-exam on" id="bp-exam-change"><span>${dot(chosen)}${escapeHtml(chosen.name||bpExamKey(chosen))}</span><span>⌄</span></button>`;
-    } else {
-      body += `<div class="bps-rows">${exams.map(x=>`<button class="bps-rowbtn" data-exam="${escAttr(bpExamKey(x))}"><span>${dot(x)}${escapeHtml(x.name||bpExamKey(x))}</span><span class="rp" style="color:#F59E0B">${bpN(bpPrice(x))}</span></button>`).join('') || '<div class="bps-empty">No exams available right now.</div>'}</div>`;
-    }
-    if(chosen){
-      const unit = bpPrice(chosen); const total = billPreviewPrice('result_checker', bpExamKey(chosen), qty, unit*qty);
-      body += `<div class="bps-label">Quantity (1, 2, or 5 pins only)</div><div class="bps-qty">${[1,2,5].map(n=>`<button class="bps-segbtn ${qty===n?'on':''}" data-qty="${n}">${n} ${n===1?'pin':'pins'}</button>`).join('')}</div>
-        <div class="bps-sum"><div><span>Exam</span><b>${escapeHtml(chosen.name||bpExamKey(chosen))}</b></div><div><span>Price per Pin</span><b>${bpN(unit)}</b></div><div><span>Quantity</span><b>${qty}</b></div><div class="tot"><span>Total</span><b>${bpN(total)}</b></div></div>`;
-    }
-  }
-  return bpSheet(BP_ICONS.cap, 'Result Checker', 'WAEC, NECO, NABTEB pins', body, chosen ? bpCta('bp-rc-confirm','Buy PIN(s)') : '');
-}
-function bindBillResultCheckerEvents(){
-  bpBackBind(); bpEnsure('resultCheckerPrices', bpLoadResultCheckerPrices);
-  document.querySelectorAll('[data-exam]').forEach(b=>b.addEventListener('click', ()=>{ billForm.examName=b.dataset.exam; billForm.qty=1; refreshMain(); }));
-  const ch = document.getElementById('bp-exam-change'); if(ch) ch.addEventListener('click', ()=>{ billForm.examName=''; refreshMain(); });
-  document.querySelectorAll('[data-qty]').forEach(b=>b.addEventListener('click', ()=>{ billForm.qty=Number(b.dataset.qty); refreshMain(); }));
-  const btn = document.getElementById('bp-rc-confirm');
-  if(btn) btn.addEventListener('click', async ()=>{
-    if(billPurchaseInFlight) return;
-    const chosen = (billCache.resultCheckerPrices||[]).find(x=>String(bpExamKey(x))===String(billForm.examName));
-    const qtyNum = [1,2,5].includes(Number(billForm.qty)) ? Number(billForm.qty) : 1;
-    if(!chosen){ toast('Select an exam.'); return; }
-    const price = billPreviewPrice('result_checker', bpExamKey(chosen), qtyNum, bpPrice(chosen)*qtyNum);
-    if(!(await bpPreflight(price))) return;
-    if(!await appConfirm(`Buy ${qtyNum} × ${chosen.name||bpExamKey(chosen)} PIN(s)? This deducts ${fmtMoney(price)} from your Bill Wallet.`)) return;
-    const pin = await billPromptPin(); if(pin===null) return;
-    billPurchaseInFlight = true; billPurchaseStage = ''; refreshMain();
-    try{
-      const r = await callBigisub('result_checker_purchase', { exam: bpExamKey(chosen), quantity: qtyNum, client_ref: billGetClientRef(), bill_pin: pin });
-      billWalletBalance = r.wallet_balance;
-      billRecordTxAttribution(billGetClientRef());
-      logAudit('bill_result_checker', `Bought ${qtyNum} × ${chosen.name||bpExamKey(chosen)} PIN(s)`);
-      const info = bpSuccessInfo(r, `${qtyNum} × ${chosen.name||bpExamKey(chosen)}`, 'Quantity', `${qtyNum} pin${qtyNum>1?'s':''}`, price, 'Result Checker');
-      billPurchaseInFlight = false; billPurchaseStage = ''; bpShowSuccess(info); return;
-    }catch(e){ bpFailSet(e.message); }
-    billPurchaseInFlight = false; billPurchaseStage = ''; refreshMain();
-  });
-}
-
-/* ---------------- INTERNET: Smile & Spectranet ---------------- */
-async function bpLoadIspPlans(provider){
-  const key = provider==='smile' ? 'ispSmilePlans' : 'ispSpectranetPlans';
-  if(billCache[key]){ refreshMain(); return; }
-  if(billLoading) return;
-  billLoading = true; refreshMain();
-  try{ billCache[key] = (await callBigisub(provider==='smile'?'isp_smile_plans':'isp_spectranet_plans', {})).plans || []; }
-  catch(e){ toast(e.message); billCache[key] = []; }
-  billLoading = false; refreshMain();
-}
-// Smile / Spectranet plan text: the plan's own name first; the size (only if the name doesn't
-// already say it) and the validity go underneath. A size of 0 is never shown.
-function bpIspTitle(p){
-  const direct = bigisubFirst(p, ['name','product_name','plan_name','title','label','variation_name','description']);
-  if(direct && !/^\d+(\.\d+)?$/.test(String(direct).trim())) return String(direct).trim();
-  const size = bigisubDataSize(p); if(size) return size;
-  const code = bigisubFirst(p, ['variation_code','code']); if(code) return String(code).replace(/[-_]+/g,' ').trim();
-  return 'Plan #' + (p && p.id !== undefined ? p.id : '');
-}
-function bpIspSub(p, title){
-  const bits = []; const size = bigisubDataSize(p);
-  if(size && !String(title).toUpperCase().replace(/\s/g,'').includes(size.toUpperCase())) bits.push(size);
-  const v = bigisubFirst(p, ['validity','plan_validity','duration']); if(v) bits.push(v);
-  return bits.join(' · ');
-}
-function screenBillIsp(){
-  const isSmile = billForm.ispProvider==='smile';
-  const key = isSmile ? 'ispSmilePlans' : 'ispSpectranetPlans';
-  const plans = (billCache[key]||[]).slice().sort((a,b)=>bpPrice(a)-bpPrice(b));
-  const chosen = plans.find(p=>String(p.id)===String(billForm.planId));
-  const qty = isSmile ? 1 : Math.max(1, Number(billForm.qty||1));
-  const tile = (k,n,l,bg,fg)=>`<button class="bps-tile ${billForm.ispProvider===k?'on':''}" data-isp="${k}"><span class="bps-logo" style="background:${bg};color:${fg}">${l}</span><span>${n}</span>${billForm.ispProvider===k?'<i class="bps-tick">✓</i>':''}</button>`;
-  let body = `<div class="bps-label">Select provider</div><div class="bps-tiles" style="grid-template-columns:repeat(2,1fr);">${tile('smile','Smile','S','linear-gradient(135deg,#7BD93A,#3E9A10)','#0d2a05')}${tile('spectranet','Spectranet','Sp','linear-gradient(135deg,#1FA4FF,#0B63C4)','#d6ecff')}</div>`;
-  if(billLoading && !(billCache[key]||[]).length) body += '<div class="bps-loading">Loading plans…</div>';
-  else if(!chosen){
-    body += `<div class="bps-label">Select plan <span class="bps-muted" style="text-transform:none;letter-spacing:0;font-weight:600;">(${plans.length})</span></div><div class="bps-rows">${plans.map(p=>{ const t = bpIspTitle(p), sub = bpIspSub(p, t), off = bigisubPlanDisabled(p); return `<button class="bps-rowbtn ${off?'dis':''}" data-iplan="${escAttr(p.id)}" ${off?'disabled':''}><span>${escapeHtml(t)}${sub?`<span class="rs">${escapeHtml(sub)}</span>`:''}</span><span class="rp">${off ? 'Unavailable' : bpN(bpPrice(p))}</span></button>`; }).join('') || '<div class="bps-empty">No plans available right now.</div>'}</div>`;
-  } else {
-    const unit = bpPrice(chosen);
-    const total = billPreviewPrice(isSmile?'isp_smile':'isp_spectranet', chosen.id, qty, unit*qty);
-    body += bpSelected(BP_ICONS.wifi, bpIspTitle(chosen), bpIspSub(chosen, bpIspTitle(chosen)) ? bpN(unit) + ' · ' + bpIspSub(chosen, bpIspTitle(chosen)) : bpN(unit), 'bp-plan-change');
-    if(isSmile){
-      body += `<div class="bps-label">Smile account ID</div>${bpField('bp-account-id', BP_ICONS.hash, 'Enter account ID (auto-verifies)', billForm.accountId, 'inputmode="numeric"')}
-        <div class="bps-status" id="bp-isp-status">${bpStatusHtml(billForm.ispVerifying, billForm.ispCustomerName, billForm.ispVerifyError)}</div>${bpBenLink('smile')}
-        <div class="bps-label">Email</div>${bpField('bp-email', BP_ICONS.mail, 'customer@email.com', billForm.email, 'type="email"')}`;
-    } else {
-      body += `<div class="bps-label">Spectranet device number</div>${bpField('bp-spectranet-number', BP_ICONS.hash, 'e.g. SP12345', billForm.spectranetNumber)}${bpBenLink('spectranet')}
-        <div class="bps-label">Quantity</div>${bpField('bp-qty', BP_ICONS.hash, '1', String(qty), 'type="number" min="1" inputmode="numeric"')}`;
-    }
-    body += `<div class="bps-label">Phone number</div>${bpField('bp-phone', BP_ICONS.phone, 'e.g. 08012345678', billForm.phone, 'type="tel" inputmode="tel"')}
-      ${bpTotal('Total Amount', `${isSmile?'Smile':'Spectranet'} - ${bpIspTitle(chosen)}`, total)}`;
-  }
-  return bpSheet(BP_ICONS.wifi, 'Internet', 'Smile and Spectranet plans', body, chosen ? bpCta('bp-isp-confirm','Buy Plan') : '');
-}
-async function bpVerifySmile(){
-  if(billForm.ispVerifying || billForm.accountId.trim().length < 6) return;
-  billForm.ispVerifying = true; billForm.ispVerifyError = ''; billForm.ispCustomerName = ''; bpSetStatus('bp-isp-status', bpStatusHtml(true));
-  try{
-    const r = await callBigisub('isp_smile_verify', { account_id: billForm.accountId.trim() });
-    const name = bigisubNameFromResponse(r);
-    if(name) billForm.ispCustomerName = name;
-    else billForm.ispVerifyError = bigisubUpstreamMessage(r && r.raw) || "Couldn't verify this Smile account — double-check the ID.";
-  }catch(e){ billForm.ispVerifyError = e.message || 'Verification failed.'; }
-  billForm.ispVerifying = false; bpSetStatus('bp-isp-status', bpStatusHtml(false, billForm.ispCustomerName, billForm.ispVerifyError));
-}
-function bindBillIspEvents(){
-  bpBackBind();
-  const isSmile = billForm.ispProvider==='smile';
-  bpEnsure(isSmile ? 'ispSmilePlans' : 'ispSpectranetPlans', ()=>bpLoadIspPlans(billForm.ispProvider));
-  document.querySelectorAll('[data-isp]').forEach(b=>b.addEventListener('click', ()=>{ billForm.ispProvider=b.dataset.isp; billForm.planId=''; billForm.ispCustomerName=''; billForm.ispVerifyError=''; refreshMain(); }));
-  document.querySelectorAll('[data-iplan]').forEach(b=>b.addEventListener('click', ()=>{ billForm.planId=b.dataset.iplan; refreshMain(); }));
-  const ch = document.getElementById('bp-plan-change'); if(ch) ch.addEventListener('click', ()=>{ billForm.planId=''; refreshMain(); });
-  const acct = document.getElementById('bp-account-id');
-  if(acct) acct.addEventListener('input', e=>{ billForm.accountId=e.target.value; billForm.ispCustomerName=''; billForm.ispVerifyError=''; bpSetStatus('bp-isp-status',''); });
-  bpAutoVerify('bp-account-id', ()=>billForm.accountId.trim().length>=8, bpVerifySmile);
-  if(acct && billForm.accountId.trim().length>=8 && !billForm.ispCustomerName && !billForm.ispVerifying && !billForm.ispVerifyError) bpVerifySmile();
-  const spNum = document.getElementById('bp-spectranet-number'); if(spNum) spNum.addEventListener('input', e=>{ billForm.spectranetNumber=e.target.value; });
-  const phone = document.getElementById('bp-phone'); if(phone) phone.addEventListener('input', e=>{ billForm.phone=e.target.value; });
-  const email = document.getElementById('bp-email'); if(email) email.addEventListener('input', e=>{ billForm.email=e.target.value; });
-  const qty = document.getElementById('bp-qty'); if(qty){ qty.addEventListener('input', e=>{ billForm.qty=e.target.value; }); qty.addEventListener('change', ()=>bpLaterRefresh()); }
-  bpBindBen('smile','bp-account-id', ()=>bpVerifySmile()); bpBindBen('spectranet','bp-spectranet-number');
-  const btn = document.getElementById('bp-isp-confirm');
-  if(btn) btn.addEventListener('click', async ()=>{
-    if(billPurchaseInFlight) return;
-    const plans = (isSmile ? billCache.ispSmilePlans : billCache.ispSpectranetPlans) || [];
-    const chosen = plans.find(p=>String(p.id)===String(billForm.planId));
-    if(!chosen || !billForm.phone.trim()){ toast('Select a plan and enter a phone number.'); return; }
-    if(isSmile){
-      if(!billForm.accountId.trim()){ toast('Enter the Smile account ID.'); return; }
-      if(!billForm.ispCustomerName){ await bpVerifySmile(); if(!billForm.ispCustomerName){ toast(billForm.ispVerifyError || 'Verify the account first.'); return; } }
-      if(!billForm.email.trim()){ toast('Enter an email for the Smile top-up.'); return; }
-    } else if(!billForm.spectranetNumber.trim()){ toast('Enter the Spectranet device number.'); return; }
-    const q = isSmile ? 1 : Math.max(1, Number(billForm.qty||1));
-    const price = billPreviewPrice(isSmile?'isp_smile':'isp_spectranet', chosen.id, q, bpPrice(chosen)*q);
-    if(!(await bpPreflight(price))) return;
-    if(!await appConfirm(`Buy ${bpIspTitle(chosen)}? This deducts ${fmtMoney(price)} from your Bill Wallet.`)) return;
-    const pin = await billPromptPin(); if(pin===null) return;
-    billPurchaseInFlight = true; billPurchaseStage = ''; refreshMain();
-    try{
-      const r = isSmile
-        ? await callBigisub('isp_smile_topup', { plan: chosen.id, phone_number: billForm.phone.trim(), email: billForm.email.trim(), account_id: billForm.accountId.trim(), client_ref: billGetClientRef(), bill_pin: pin })
-        : await callBigisub('isp_spectranet_topup', { plan: chosen.id, phone_number: billForm.phone.trim(), spectranet_number: billForm.spectranetNumber.trim(), quantity: q, client_ref: billGetClientRef(), bill_pin: pin });
-      billWalletBalance = r.wallet_balance;
-      billRecordTxAttribution(billGetClientRef());
-      bpBenSave(isSmile?'smile':'spectranet', isSmile?billForm.accountId:billForm.spectranetNumber, isSmile?billForm.ispCustomerName:'');
-      logAudit('bill_isp', `Bought ${bpIspTitle(chosen)} (${isSmile?'Smile':'Spectranet'})`);
-      const info = bpSuccessInfo(r, `${isSmile?'Smile':'Spectranet'} ${bpIspTitle(chosen)}`, isSmile?'Account ID':'Device Number', (isSmile?billForm.accountId:billForm.spectranetNumber).trim(), price, 'Internet');
       billPurchaseInFlight = false; billPurchaseStage = ''; bpShowSuccess(info); return;
     }catch(e){ bpFailSet(e.message); }
     billPurchaseInFlight = false; billPurchaseStage = ''; refreshMain();
@@ -13616,7 +13439,7 @@ function bindBillIspEvents(){
 // and shown plainly instead, with a manual Retry button.
 async function bpLoadHistory(){
   billHistoryLoading = true; billHistoryError = null; refreshMain();
-  try{ const r = await callBigisub('list_transactions', {}); billHistory = r.transactions || []; billTopups = r.topups || []; }
+  try{ const r = await callBills('list_transactions', {}); billHistory = r.transactions || []; billTopups = r.topups || []; }
   catch(e){ billHistoryError = e.message || 'Something went wrong.'; }
   billHistoryLoading = false; billHistoryLoaded = true; refreshMain();
 }
@@ -14159,7 +13982,7 @@ function openBillTxDetail(kind, id){
     chk.disabled = true; chk.textContent = 'Checking…';
     try{
       const action = (src.service==='betting') ? 'betting_requery' : 'requery';
-      const r = await callBigisub(action, { transaction_id: id });
+      const r = await callBills(action, { transaction_id: id });
       src.status = r.status || src.status;
       toast('Status: ' + (r.status || 'unknown'));
       closeSheet(); refreshMain();
@@ -14854,7 +14677,7 @@ const FAQ_GROUPS = [
     { q:"Why does ZeeShop ask to use the camera, and why does it show a web address?", a:"ZeeShop uses the camera only to scan barcodes. Your phone shows its own permission message, which always includes the website address (zeeshop.ememart.com) — this is a security feature and can't be changed by the app. Tap Allow while visiting the site and it won't ask again. You can always type the barcode by hand instead." },
   ]},
   { category: "Bill Payments", items: [
-    { q:"What can I pay for with Bill Payments?", a:"Airtime, Data Bundles, Cable TV, Electricity, Betting wallet funding, Result Checker PINs, and Internet (Smile and Spectranet). Find them under More → Bill Payments, or tap the Airtime, Data, or Electricity tiles on Home." },
+    { q:"What can I pay for with Bill Payments?", a:"Airtime, Data Bundles, Cable TV, Electricity and Betting wallet funding. Find them under More → Bill Payments, or tap the Airtime, Data, or Electricity tiles on Home." },
     { q:"Are my phone numbers saved for next time?", a:"Yes. Every phone number, meter or smartcard number you use for airtime, data, electricity or TV is saved automatically and kept on your account, so it is still there after you log out, change phone or sign in somewhere else. Next time, pick it from your saved list instead of typing it again. You can remove any saved number from the list." },
     { q:"How do I fund my Bill Wallet?", a:"Tap Fund Wallet on Home or Add Money inside Bill Payments. There are two ways, both through Squad: a free Dedicated Account (transfer from any bank app to your own account number) and Pay Now, which needs no verification at all — you can use it straight away with a card or bank transfer. Funding is instant either way, and every funding shows in your Transaction History." },
     { q:"How do I hide my Bill Wallet balance?", a:"Tap the eye icon on the Bill Wallet card (on Bill Payments or on Home). The balance shows as •••••• until you tap it again. It's separate from the other cards on Home." },
@@ -15531,7 +15354,7 @@ function zvFind(q, kindHint){
 }
 async function zvFindBill(q){
   const raw = String(q||'').trim().toLowerCase().replace(/^#/,''); if(!raw) return [];
-  if(!billHistory.length){ try{ const r = await callBigisub('list_transactions', {}); billHistory = r.transactions || []; billTopups = r.topups || billTopups; billHistoryLoaded = true; }catch(e){ return null; } }
+  if(!billHistory.length){ try{ const r = await callBills('list_transactions', {}); billHistory = r.transactions || []; billTopups = r.topups || billTopups; billHistoryLoaded = true; }catch(e){ return null; } }
   const hit = billHistory.filter(t=>{ const ids=[t.id, t.reference, t.client_ref, t.client_reference, t.tx_ref].filter(Boolean).map(x=>String(x).toLowerCase().replace(/^success-/,'')); return ids.includes(raw.replace(/^success-/,'')) || (raw.length===6 && String(t.id||'').slice(-6).toLowerCase()===raw); });
   return hit.map(t=>({kind:'B', rec:t}));
 }

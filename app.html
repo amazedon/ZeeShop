@@ -11879,6 +11879,7 @@ function screenBillPayments(){
   if(billScreen==='cable') return screenBillCable();
   if(billScreen==='electricity') return screenBillElectricity();
   if(billScreen==='betting') return screenBillBetting();
+  if(billScreen==='identity') return screenBillIdentity();
   if(billScreen==='success') return screenBillSuccess();
   const tiles = [
     {id:'airtime', label:'Airtime', hint:'All networks', icon:'📱'},
@@ -11886,6 +11887,7 @@ function screenBillPayments(){
     {id:'cable', label:'Cable TV', hint:'DSTV, GOTV, Startimes', icon:'📺'},
     {id:'electricity', label:'Electricity', hint:'Prepaid & postpaid tokens', icon:'💡'},
     {id:'betting', label:'Fund Betting Wallet', hint:'Bet9ja, SportyBet & more', icon:'🎯'},
+    ...(isMaster() ? [{id:'identity', label:'Identity Checks', hint:'NIN, BVN, slips, TIN', icon:'🪪'}] : []),
   ];
   return `
     <h2 class="screen-title">Bill Payments</h2>
@@ -11993,7 +11995,7 @@ function bindBillPaymentsEvents(){
       el.addEventListener('click', ()=>{
         if(billTileNavLock) return;
         billTileNavLock = true; setTimeout(()=>{ billTileNavLock = false; }, 400);
-        billScreen = el.dataset.bpTile; billResetForm(); refreshMain();
+        billScreen = el.dataset.bpTile; billResetForm(); if(billScreen==='identity') idReset(); refreshMain();
       });
     });
     const goHist = document.querySelector('[data-bp-goto="history"]');
@@ -12015,6 +12017,7 @@ function bindBillPaymentsEvents(){
   if(billScreen==='electricity') bindBillElectricityEvents();
   if(billScreen==='betting') bindBillBettingEvents();
   if(billScreen==='history') bindBillHistoryEvents();
+  if(billScreen==='identity') bindBillIdentityEvents();
   if(billScreen==='success') bindBillSuccessEvents();
   bindBpAlertEvents();
 }
@@ -13103,8 +13106,7 @@ function bpDataBadge(type){
 function screenBillData(){
   const plans = (billCache.dataPlans||[]).filter(p=>String(p.network)===String(billForm.network)).sort((a,b)=>bpPrice(a)-bpPrice(b));
   const chosen = plans.find(p=>String(p.id)===String(billForm.planId));
-  const BUCKET_ORDER = ['1-3 DAYS','WEEKLY','2 WEEKS','MONTHLY','LONG TERM'];
-  const types = [...new Set(plans.map(p=>p.plantype).filter(Boolean))].sort((x,y)=>{ const i=BUCKET_ORDER.indexOf(x), j=BUCKET_ORDER.indexOf(y); return (i<0?99:i)-(j<0?99:j); });
+  const types = [...new Set(plans.map(p=>p.plantype).filter(Boolean))].sort((x,y)=>{ const d=t=>Math.min(...plans.filter(p=>p.plantype===t).map(p=>Number(p.days)||999)); return d(x)-d(y); });
   const filter = billForm.dataType || '';
   const shown = filter ? plans.filter(p=>String(p.plantype)===filter) : plans;
   let body = bpNetTiles();
@@ -13423,6 +13425,79 @@ function bindBillBettingEvents(){
       logAudit('bill_betting', `Funded ${billForm.customerId} (${bettingName}) with ₦${amount}`);
       const info = bpSuccessInfo(r, `${chosen ? chosen.name : 'Betting'} Wallet`, 'Customer ID', billForm.customerId.trim(), price, 'Betting');
       billPurchaseInFlight = false; billPurchaseStage = ''; bpShowSuccess(info); return;
+    }catch(e){ bpFailSet(e.message); }
+    billPurchaseInFlight = false; billPurchaseStage = ''; refreshMain();
+  });
+}
+
+/* ---------------- IDENTITY CHECKS (owner only) ---------------- */
+// Personal details are shown ONCE on this screen and are never saved by the app or the server.
+let idState = { services:null, loading:false, group:'', svc:'', value:'', consent:false, result:null, slipUrl:'', pendingMsg:'', ref:'' };
+function idReset(){ idState = { services:idState.services, loading:false, group:'', svc:'', value:'', consent:false, result:null, slipUrl:'', pendingMsg:'', ref:'' }; billForm._clientRef = null; }
+async function bpLoadIdentity(){
+  if(idState.services || idState.loading) return;
+  idState.loading = true; refreshMain();
+  try{ idState.services = (await callBills('identity_services', {})).services || []; }
+  catch(e){ toast(e.message); idState.services = []; }
+  idState.loading = false; refreshMain();
+}
+function idLabelize(k){ return String(k).replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]+/g,' ').replace(/\b\w/g,c=>c.toUpperCase()); }
+function idResultHtml(d){
+  if(!d || typeof d!=='object') return '<div class="bps-empty">No details returned.</div>';
+  let photo = '';
+  const rows = Object.keys(d).filter(k=>{ if(/photo|image|signature/i.test(k)){ if(!photo && typeof d[k]==='string' && /^data:image\//.test(d[k])) photo = d[k]; return false; } return d[k]!==null && d[k]!=='' && typeof d[k]!=='object'; })
+    .map(k=>`<div style="display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid rgba(255,255,255,0.08);"><span class="bps-muted">${escapeHtml(idLabelize(k))}</span><b style="text-align:right;word-break:break-word;">${escapeHtml(String(d[k]))}</b></div>`).join('');
+  return `${photo?`<img src="${escAttr(photo)}" alt="" style="width:96px;height:96px;border-radius:12px;object-fit:cover;margin:6px 0 10px;">`:''}${rows || '<div class="bps-empty">No details returned.</div>'}`;
+}
+function screenBillIdentity(){
+  const list = idState.services || [];
+  const groups = [...new Set(list.map(s=>s.group))];
+  const chosen = list.find(s=>s.code===idState.svc);
+  let body = '';
+  if(idState.result || idState.slipUrl || idState.pendingMsg){
+    body = idState.pendingMsg
+      ? `<div class="bps-alert" style="margin:8px 0;">${escapeHtml(idState.pendingMsg)}</div>`
+      : `<div class="bps-label">Result</div>${idState.slipUrl?`<a class="bps-cta" style="display:block;text-align:center;text-decoration:none;margin:8px 0;" href="${escAttr(idState.slipUrl)}" target="_blank" rel="noopener">Open slip (PDF)</a>`:''}${idState.result?idResultHtml(idState.result):''}
+         <div class="bps-muted" style="margin-top:10px;font-size:12px;">These details are shown once and are not saved. Close this screen when you are done.</div>`;
+    return bpSheet(BP_ICONS.card, 'Identity Checks', 'Result', body, `<button class="bps-cta" id="bp-id-done">Done <span>→</span></button>`);
+  }
+  if(idState.loading && !list.length) body = '<div class="bps-loading">Loading…</div>';
+  else if(!chosen){
+    body = groups.map(g=>`<div class="bps-label">${escapeHtml(g)}</div><div class="bps-rows">${list.filter(s=>s.group===g).map(s=>`
+      <button class="bps-rowbtn" data-idsvc="${escAttr(s.code)}" ${s.available?'':'disabled style="opacity:.5"'}><span><b>${escapeHtml(s.label)}</b><span class="rs">${escapeHtml(s.hint)}</span></span><span class="rp">${s.available?bpN(s.price):'Unavailable'}</span></button>`).join('')}</div>`).join('') || '<div class="bps-empty">No services available right now.</div>';
+  } else {
+    body = bpSelected(BP_ICONS.card, chosen.label, `${bpN(chosen.price)} · ${chosen.hint}`, 'bp-id-change') +
+      `<div class="bps-label">${escapeHtml(chosen.input_label)}</div>${bpField('bp-id-value', BP_ICONS.hash, chosen.input_label, idState.value, chosen.input_kind==='digits'?'inputmode="numeric"':'')}
+       <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;"><input type="checkbox" id="bp-id-consent" ${idState.consent?'checked':''} style="margin-top:3px;"><span class="bps-muted">I confirm the person has given me clear permission to check these details (required by Nigerian data-protection law).</span></label>
+       ${bpTotal('Total Amount', chosen.label, chosen.price)}`;
+  }
+  return bpSheet(BP_ICONS.card, 'Identity Checks', 'NIN, BVN, slips, TIN and phone search', body, chosen ? bpCta('bp-id-confirm','Run Check') : '');
+}
+function bindBillIdentityEvents(){
+  bpBackBind(); bpLoadIdentity();
+  const done = document.getElementById('bp-id-done'); if(done) done.addEventListener('click', ()=>{ idReset(); billScreen='hub'; refreshMain(); });
+  document.querySelectorAll('[data-idsvc]').forEach(b=>b.addEventListener('click', ()=>{ idState.svc=b.dataset.idsvc; idState.value=''; idState.consent=false; refreshMain(); }));
+  const ch = document.getElementById('bp-id-change'); if(ch) ch.addEventListener('click', ()=>{ idState.svc=''; idState.value=''; idState.consent=false; refreshMain(); });
+  const v = document.getElementById('bp-id-value'); if(v) v.addEventListener('input', e=>{ idState.value=e.target.value; });
+  const c = document.getElementById('bp-id-consent'); if(c) c.addEventListener('change', e=>{ idState.consent=e.target.checked; });
+  const btn = document.getElementById('bp-id-confirm');
+  if(btn) btn.addEventListener('click', async ()=>{
+    if(billPurchaseInFlight) return;
+    const chosen = (idState.services||[]).find(s=>s.code===idState.svc); if(!chosen) return;
+    const val = String(idState.value||'').trim();
+    if(!val){ toast(`Enter the ${chosen.input_label}.`); return; }
+    if(!idState.consent){ toast('Please tick the box to confirm you have the person’s permission.'); return; }
+    if(!(await bpPreflight(chosen.price))) return;
+    if(!await appConfirm(`Run "${chosen.label}"? This deducts ${fmtMoney(chosen.price)} from your Bill Wallet.`)) return;
+    const pin = await billPromptPin(); if(pin===null) return;
+    billPurchaseInFlight = true; billPurchaseStage = ''; refreshMain();
+    try{
+      const r = await callBills('identity_run', { service: chosen.code, query_value: val, consent: true, client_ref: billGetClientRef(), bill_pin: pin });
+      billWalletBalance = r.wallet_balance;
+      logAudit('bill_identity', `Ran ${chosen.label}`);
+      if(r.status==='pending') idState.pendingMsg = r.message || 'Your check is being confirmed.';
+      else { idState.result = r.result || {}; idState.slipUrl = r.slip_url || ''; }
+      idState.value = '';
     }catch(e){ bpFailSet(e.message); }
     billPurchaseInFlight = false; billPurchaseStage = ''; refreshMain();
   });
